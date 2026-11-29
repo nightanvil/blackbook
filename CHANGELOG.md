@@ -7,13 +7,17 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
-- Build: loop patches. 16 pads with the settings of the device's loop dashboard: Sound (level, pitch, filter, resonance, pan, overdrive, delay, reverb), Setup (Launch, Loop, Quant Size, Sync, Beat #, Poly), Env/LFO and a WAV tab. Beat # can be taken from the tempo in the file name. Up to 8 loop groups with name, loops and launch quantization, each playable together. Loop patches from the card can be edited in place or used as a template.
+- Build: loop patches. 16 pads with the settings of the device's loop dashboard: Sound (level, pitch, filter, resonance, pan, overdrive, delay, reverb), Setup (Launch, Loop, Quant Size, Sync, Beat #), Env/LFO and a WAV tab. Beat # can be taken from the tempo in the file name. Up to 8 loop groups with name, loops and launch quantization, each playable together. Loop patches from the card can be edited in place or used as a template.
 - Log: the page icon in the top bar shows what blackbook did, with times and errors (file `.blackbook/blackbook.log`).
 - Saving a patch shows the current step and a progress bar; the buttons stay locked until the card has everything.
+- Review lists what changes compared with the patch on the card or the template, per pad and setting.
+- Build: New button for an empty builder; each patch type has its own color; a green play sign on the pads that sound, also during a loop group preview.
+- Number fields: the first click marks the whole number, so typing replaces it.
 
 ### Fixed
 
 - Clicking Write to card again while a save was still running started a second save that could leave the new patch without some of its samples. Writes to the card now run one at a time.
+- Edit in builder and Use as template are locked while the patch loads, a second click no longer loads it twice.
 - Review and save were slow with long loops: preview.wav is now made from the start of each file only, and Review no longer renders it.
 
 ## [0.3.1] - 2026-11-27

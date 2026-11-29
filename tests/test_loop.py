@@ -105,7 +105,7 @@ def test_edit_loop_preserves_device_content(card: Path, tmp_path: Path) -> None:
         tags=["Drum"],
         pads={
             0: builder.Pad(patch / "Drums_120BPM.wav", params={"beatcount": 0}),
-            8: builder.Pad(patch / "Bass_120BPM.wav", params={"beatcount": 8, "polymode": 2}),
+            8: builder.Pad(patch / "Bass_120BPM.wav", params={"beatcount": 8, "fx2send": 250}),
             3: builder.Pad(card / "Samples" / "Pack" / "BD.wav", params={"beatcount": 0}),
         },
         groups=[builder.LoopGroup("G1", 1), builder.LoopGroup("Pair", 1 << 3 | 1 << 8, 2)],
@@ -116,7 +116,7 @@ def test_edit_loop_preserves_device_content(card: Path, tmp_path: Path) -> None:
 
     pads, groups, text = loop_cells(patch)
     assert pads[8][0]["duckpad"] == "3"
-    assert pads[8][0]["cliplength"] == "7680" and pads[8][0]["polymode"] == "2"
+    assert pads[8][0]["cliplength"] == "7680" and pads[8][0]["fx2send"] == "250"
     # Auto on the same file keeps the length the device measured
     assert pads[0][0]["cliplength"] == "3840" and pads[0][0]["beatcount"] == "0"
     assert pads[3][1]["filename"] == "BD.wav"
@@ -149,7 +149,7 @@ def test_edit_loop_adds_groups_to_patch_without_groups(card: Path, tmp_path: Pat
 def test_loop_params_table() -> None:
     keys = {p["key"] for p in padparams.describe("loop")}
     assert {"loopmode", "quantsize", "synctype", "beatcount"} <= keys
-    assert not {"chokegrp", "interpqual", "reverse"} & keys
+    assert not {"chokegrp", "interpqual", "reverse", "polymode"} & keys
     defaults = {p["key"]: p["default"] for p in padparams.describe("loop")}
     assert defaults["samtrigtype"] == 2 and defaults["loopmode"] == 1 and defaults["quantsize"] == 3
 
@@ -226,3 +226,23 @@ def test_preview_reads_only_the_start(card: Path) -> None:
     plan = builder.plan_loop(c, builder.LoopSpec("Long", [], {0: builder.Pad(long_loop)}))
     assert plan.ok and plan.preview_seconds == 2.05
     assert abs(len(plan.preview) / builder.PREVIEW_RATE - 2.05) < 0.01
+
+
+def test_describe_changes_names_pads_and_attributes(card: Path, tmp_path: Path) -> None:
+    patch = build_loops(card, tmp_path)
+    old = (patch / "patch.xml").read_text(encoding="utf-8-sig")
+    new = old.replace('gaindb="-3000"', 'gaindb="-6000"').replace('lgindex="0" lgmask="1"', 'lgindex="0" lgmask="3"')
+    changes = patchedit.describe_changes(old, new)
+    assert "pad 1: gaindb '-3000' -> '-6000'" in changes
+    assert "loop group 1: lgmask '1' -> '3'" in changes
+    assert patchedit.describe_changes(old, old) == []
+
+    app = create_app(card, [], tmp_path / "copies", inbox_dir=tmp_path / "inbox")
+    with TestClient(app) as client:
+        data = client.get("/api/patch/load", params={"ref": "UserPatches\\Loops\\Grooves"}).json()
+        pads = [{"slot": p["slot"], "source": p["source"], "params": {**p["params"], "fx1send": 500}} for p in data["pads"]]
+        body = {"type": "loop", "name": "Grooves", "base_ref": "UserPatches\\Loops\\Grooves", "mode": "edit", "pads": pads}
+        plan = client.post("/api/build/plan", json=body).json()
+        assert sorted(plan["changes"]) == ["pad 1: fx1send '0' -> '500'", "pad 9: fx1send '0' -> '500'"]
+        new_plan = client.post("/api/build/plan", json={**body, "base_ref": None, "mode": "new", "name": "X"}).json()
+        assert new_plan["changes"] is None

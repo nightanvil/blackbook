@@ -239,6 +239,14 @@ td input { width: 60px; padding: 3px 6px; }
 .seg button { border-radius: 0; }
 .seg button:first-child { border-radius: var(--radius) 0 0 var(--radius); }
 .seg button:last-child { border-radius: 0 var(--radius) var(--radius) 0; }
+/* Each patch type has its own color in Build: type switch, filled pads, selected pad */
+#view-build[data-type="oneshot"] { --type: #e8a33d; }
+#view-build[data-type="multisample"] { --type: #6cbf84; }
+#view-build[data-type="loop"] { --type: #4fa3e0; }
+#view-build { --used: var(--type); }
+#view-build .seg button.active { background: var(--type); border-color: var(--type); color: #111; }
+#view-build .pad.selected { outline-color: var(--type); }
+.pad.playing .num::after { content: " \25B6"; color: var(--ok); }
 
 .pads { display: grid; grid-template-columns: repeat(8, 1fr); gap: 8px; }
 .pad {
@@ -351,6 +359,7 @@ dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; padding: 10px 20px; border-top: 1px solid var(--line); }
 pre { background: var(--bg); padding: 10px; border-radius: var(--radius); overflow: auto; font-size: 12px; max-height: 280px; }
 ul.msgs { margin: 4px 0 12px; padding-left: 18px; }
+ul.msgs.changes { max-height: 220px; overflow: auto; font-family: ui-monospace, monospace; font-size: 12px; }
 
 #toast {
   position: fixed;

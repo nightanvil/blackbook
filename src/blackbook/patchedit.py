@@ -7,6 +7,7 @@ stays byte-identical.
 
 from __future__ import annotations
 
+import difflib
 import re
 from dataclasses import dataclass
 from xml.sax.saxutils import escape, unescape
@@ -212,3 +213,71 @@ def set_track_params(text: str, values: dict[str, object]) -> str:
     if not params:
         return text
     return text[: params.start()] + set_attrs(params.group(), values) + text[params.end() :]
+
+
+CELL_TYPE_RE = re.compile(r'<cell type="(\w+)">')
+LABELS = {"track": "track", "noteseq": "sequence", "loopgroup": "loop group", "samasst": "sample"}
+
+
+def _pad_label(slot: int) -> str:
+    return f"pad {slot - 7 if slot >= 8 else slot + 9}"
+
+
+def _line_labels(text: str) -> list[str]:
+    """For every line of a patch.xml, the part of the patch it belongs to, as the user sees it."""
+    labels = []
+    current = "track"
+    cell = None
+    for line in text.splitlines():
+        m = CELL_TYPE_RE.search(line)
+        if m:
+            cell = m.group(1)
+        if "<params" in line:
+            attrs = parse_attrs(line)
+            if cell is None:
+                current = "track"
+            elif cell in ("saminst", "loopinst") and "celldisppos" in attrs:
+                current = _pad_label(int(attrs["celldisppos"]))
+            elif cell == "loopgroup" and "lgindex" in attrs:
+                current = f"loop group {int(attrs['lgindex']) + 1}"
+            elif cell == "noteseq":
+                current = f"sequence {int(attrs.get('celldisppos', '0') or 0) + 1}"
+            elif cell == "samasst":
+                current = current if current.startswith("pad") else "sample"
+            else:
+                current = LABELS.get(cell, cell)
+        labels.append(current)
+        if "</cell>" in line:
+            cell = None
+    return labels
+
+
+def describe_changes(old: str, new: str, limit: int = 200) -> list[str]:
+    """Readable list of what changes between two versions of a patch.xml, attribute by attribute."""
+    old_lines, new_lines = old.splitlines(), new.splitlines()
+    new_labels = _line_labels(new)
+    old_labels = _line_labels(old)
+    result: list[str] = []
+    matcher = difflib.SequenceMatcher(None, old_lines, new_lines, autojunk=False)
+    for op, i1, i2, j1, j2 in matcher.get_opcodes():
+        if op == "equal":
+            continue
+        if op == "replace" and i2 - i1 == j2 - j1:
+            for a, b, label in zip(old_lines[i1:i2], new_lines[j1:j2], new_labels[j1:j2], strict=True):
+                before, after = parse_attrs(a), parse_attrs(b)
+                keys = [k for k in after if before.get(k) != after[k]] + [k for k in before if k not in after]
+                if not keys or "<params" not in b:
+                    result.append(f"{label}: {a.strip()[:80]} -> {b.strip()[:80]}")
+                    continue
+                for k in keys:
+                    result.append(f"{label}: {k} {before.get(k, '(none)')!r} -> {after.get(k, '(removed)')!r}")
+            continue
+        for line, label in zip(old_lines[i1:i2], old_labels[i1:i2], strict=True):
+            if line.strip():
+                result.append(f"{label}: removed {line.strip()[:100]}")
+        for line, label in zip(new_lines[j1:j2], new_labels[j1:j2], strict=True):
+            if line.strip():
+                result.append(f"{label}: added {line.strip()[:100]}")
+    if len(result) > limit:
+        result = result[:limit] + [f"... and {len(result) - limit} more changes"]
+    return result

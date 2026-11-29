@@ -103,7 +103,7 @@
     </section>
 
     <!-- Build -->
-    <section id="view-build" class="view">
+    <section id="view-build" class="view" data-type="oneshot">
       <aside class="browser">
         <div class="browser-head">
           <select id="br-root"></select>
@@ -117,6 +117,7 @@
 
       <div class="builder">
         <div class="builder-head">
+          <button id="b-new" title="Start a new, empty patch; unsaved changes are discarded after asking">New</button>
           <div class="seg">
             <button data-type="oneshot" class="active">One-shot</button>
             <button data-type="multisample">Multisample</button>

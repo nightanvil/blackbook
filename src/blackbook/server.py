@@ -1436,6 +1436,13 @@ def create_app(
         assign_key_ranges(zones, body.gap_rule)
         return [zone_out(z) for z in zones]
 
+    def changes_of(body: BuildIn, plan: builder.Plan) -> list[str] | None:
+        """What saving changes compared with the patch it starts from; None for a new patch."""
+        base = make_base(body)
+        if base is None:
+            return None
+        return patchedit.describe_changes(base.text, plan.xml)
+
     @app.post("/api/build/plan")
     def build_plan(body: BuildIn) -> dict:
         plan = make_plan(body)
@@ -1452,6 +1459,7 @@ def create_app(
             "warnings": plan.warnings,
             "files": [{"source": str(c.source), "name": c.target_name, "info": c.info} for c in plan.copies],
             "preview_seconds": plan.preview_seconds,
+            "changes": changes_of(body, plan),
             "tags": plan.tags,
             "xml": plan.xml,
         }

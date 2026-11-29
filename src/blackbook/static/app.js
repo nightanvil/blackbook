@@ -51,6 +51,7 @@ function el(tag, attrs = {}, ...children) {
     const step = input.step && input.step !== "any" ? Number(input.step) : 1;
     const decimals = (String(step).split(".")[1] || "").length;
     const start = Number(input.value) || 0;
+    const wasFocused = document.activeElement === input;
     const ranged = min != null && max != null && max > min;
     let dragging = false;
     let pop = null;
@@ -97,7 +98,11 @@ function el(tag, attrs = {}, ...children) {
     const up = () => {
       window.removeEventListener("pointermove", move);
       window.removeEventListener("pointerup", up);
-      if (!dragging) return;
+      // A first click marks the whole number so typing replaces it; a second click places the cursor
+      if (!dragging) {
+        if (!wasFocused) requestAnimationFrame(() => { if (document.activeElement === input) input.select(); });
+        return;
+      }
       document.body.classList.remove("scrubbing");
       if (pop) pop.remove();
       if (Number(input.value) !== start) input.dispatchEvent(new Event("change", { bubbles: true }));
@@ -555,8 +560,8 @@ async function showPatch(ref) {
   const editable = summary && ["OneShots", "SampInst", "Loops"].includes(summary.type);
   const editButtons = editable
     ? el("div", { style: "margin-top:10px;display:flex;gap:8px" },
-        isUser ? el("button", { class: "primary", onclick: () => loadIntoBuilder(ref, "edit") }, "Edit in builder") : null,
-        el("button", { onclick: () => loadIntoBuilder(ref, "copy") }, "Use as template"))
+        isUser ? el("button", { class: "primary", onclick: (ev) => openInBuilder(ev, ref, "edit") }, "Edit in builder") : null,
+        el("button", { onclick: (ev) => openInBuilder(ev, ref, "copy") }, "Use as template"))
     : el("div", { class: "muted", style: "margin-top:10px" }, "Editing of this patch type is not supported yet.");
 
   fill(detail,
@@ -804,6 +809,12 @@ document.getElementById("b-plan").addEventListener("click", async () => {
     el("p", {}, "Target: ", el("strong", {}, plan.target || "(invalid)")),
     plan.errors.length ? el("div", {}, el("div", { class: "label err" }, "Errors"), el("ul", { class: "msgs err" }, plan.errors.map((e) => el("li", {}, e)))) : null,
     plan.warnings.length ? el("div", {}, el("div", { class: "label warn" }, "Warnings"), el("ul", { class: "msgs warn" }, plan.warnings.map((w) => el("li", {}, w)))) : null,
+    plan.changes
+      ? el("div", {}, el("div", { class: "label" }, `Changes compared with ${state.mode === "edit" ? "the patch on the card" : "the template"} (${plan.changes.length})`),
+        plan.changes.length
+          ? el("ul", { class: "msgs changes" }, plan.changes.map((c) => el("li", {}, c)))
+          : el("p", { class: "muted" }, "Nothing changes in patch.xml."))
+      : null,
     el("div", { class: "label" }, `Files (${plan.files.length} samples, patch.xml, preview.wav ${plan.preview_seconds} s)`),
     el("table", {}, el("tbody", {}, plan.files.map((f) => el("tr", {}, el("td", {}, f.name), el("td", { class: "muted" }, f.info), el("td", { class: "muted" }, f.source))))),
     el("div", { class: "label" }, "Tags"),
@@ -928,6 +939,18 @@ function renderPads() {
   );
   renderPadEditor();
   renderLoopGroups();
+  markPadsPlaying();
+}
+
+// Green play sign behind the pad number while the pad or a loop group with it sounds
+function markPadsPlaying() {
+  const grid = document.getElementById("pads");
+  if (!grid) return;
+  [...grid.children].forEach((node, slot) => {
+    const pad = state.pads[slot];
+    const playing = !!pad && ((padPreview.node && padPreview.pad === pad) || groupPreview.slots.has(slot));
+    node.classList.toggle("playing", playing);
+  });
 }
 
 // Pad type of the pad grid: the project's Pads tab edits one-shot tracks, the builder its own type
@@ -1355,6 +1378,7 @@ const padPreview = {
   node: null,
   stop() {
     if (this.node) { try { this.node.stop(); } catch (_) { /* already stopped */ } this.node = null; }
+    markPadsPlaying();
   },
 };
 
@@ -1388,11 +1412,12 @@ async function previewPad(pad) {
   // A loop pad with Loop on repeats like on the device
   node.loop = audioOut.loop || (padKind() === "loop" && p.loopmode === 1);
   node.connect(gain).connect(pan).connect(audioOut.master);
-  node.onended = () => { if (padPreview.node === node) padPreview.node = null; markPlaying(); };
+  node.onended = () => { if (padPreview.node === node) padPreview.node = null; markPlaying(); markPadsPlaying(); };
   padPreview.node = node;
   padPreview.pad = pad;
   node.start();
   markPlaying();
+  markPadsPlaying();
 }
 
 // Envelope times at 100 % from the device manual: attack about 9 s, decay and release about 38 s
@@ -1749,10 +1774,13 @@ function editLoopGroups(change) {
 const groupPreview = {
   nodes: [],
   index: null,
+  slots: new Set(),
   stop() {
     this.nodes.forEach((n) => { try { n.stop(); } catch (_) { /* already stopped */ } });
     this.nodes = [];
     this.index = null;
+    this.slots = new Set();
+    markPadsPlaying();
   },
 };
 
@@ -1760,13 +1788,15 @@ async function previewLoopGroup(index, group) {
   const same = groupPreview.index === index;
   stopAll();
   if (same) { renderLoopGroups(); return; }
-  const pads = Array.from({ length: 16 }, (_, s) => (group.mask >> s) & 1 ? state.pads[s] : null).filter((p) => p && p.source);
+  const slots = Array.from({ length: 16 }, (_, s) => s).filter((s) => (group.mask >> s) & 1 && state.pads[s] && state.pads[s].source);
+  const pads = slots.map((s) => state.pads[s]);
   if (!pads.length) return;
   let audios;
   try { audios = await Promise.all(pads.map((p) => loadPcm(p.source))); } catch (err) { toast(err.message, true); return; }
   const ctx = audioOut.context();
   const when = ctx.currentTime + 0.05;
   groupPreview.index = index;
+  groupPreview.slots = new Set(slots);
   pads.forEach((pad, i) => {
     const audio = audios[i];
     const p = pad.params || {};
@@ -1785,6 +1815,7 @@ async function previewLoopGroup(index, group) {
     groupPreview.nodes.push(node);
   });
   renderLoopGroups();
+  markPadsPlaying();
 }
 
 function renderLoopGroups() {
@@ -1837,6 +1868,7 @@ function renderLoopGroups() {
 function selectBuildType(type) {
   const before = padKind();
   state.buildType = type;
+  document.getElementById("view-build").dataset.type = type;
   document.querySelectorAll(".seg button").forEach((b) => b.classList.toggle("active", b.dataset.type === type));
   const padded = type === "oneshot" || type === "loop";
   // While the project's Pads tab holds the pad grid, Build gets it back on closing
@@ -1880,6 +1912,13 @@ function renderMode() {
     el("button", { class: "small", title: "Discard all changes and start with an empty builder", onclick: resetBuilder }, "Discard and start empty"));
 }
 
+document.getElementById("b-new").addEventListener("click", async () => {
+  if (state.saving) return;
+  const used = Object.keys(state.pads).length || state.zones.length || state.mode !== "new";
+  if (used && !(await confirmDialog("Start a new patch?", "The builder is emptied. Changes that are not saved to the card are lost.", "Start new"))) return;
+  resetBuilder();
+});
+
 function resetBuilder() {
   state.mode = "new";
   state.baseRef = null;
@@ -1895,6 +1934,21 @@ function resetBuilder() {
   renderMode();
   // A new build starts with the sample browser at the top of the card
   openFolder("card", "").catch(() => {});
+}
+
+// Loading a patch with many samples takes a moment; the buttons stay locked so a second click does nothing
+async function openInBuilder(ev, ref, mode) {
+  const buttons = [...ev.currentTarget.parentNode.querySelectorAll("button")];
+  if (buttons.some((b) => b.disabled)) return;
+  const clicked = ev.currentTarget;
+  buttons.forEach((b) => { b.disabled = true; });
+  clicked.classList.add("busy");
+  try {
+    await loadIntoBuilder(ref, mode);
+  } finally {
+    clicked.classList.remove("busy");
+    buttons.forEach((b) => { b.disabled = false; });
+  }
 }
 
 async function loadIntoBuilder(ref, mode, switchView = true, acknowledged = false) {

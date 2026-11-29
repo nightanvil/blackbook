@@ -2,8 +2,7 @@
 
 XML values are integers. Numeric parameters are shown as xml / scale in the given unit. Ranges follow
 the device manual (blackbox 2 firmware 1.1, one-shot and loop track). Choice values follow the order in the
-manual. The one-shot encodings were confirmed with a probe patch saved on the device; the loop-only
-parameters (Quant Size, Sync, Beat #) follow the manual order and the factory loop patches.
+manual. The encodings were confirmed with probe patches saved on the device (one-shot and loop).
 """
 
 from __future__ import annotations
@@ -88,7 +87,8 @@ PARAMS: list[Param] = [
     *ENV_LFO,
 ]
 
-# Beat # 0 is Auto: the device detects the length itself
+# Beat # 0 is Auto: the device detects the length itself. Loop pads in firmware 1.1 have no Poly, the device
+# saves polymode="0" whatever the file says.
 LOOP_PARAMS: list[Param] = [
     *SOUND,
     LAUNCH,
@@ -96,7 +96,6 @@ LOOP_PARAMS: list[Param] = [
     Param("quantsize", "Quant Size", "Setup", "choice", options=LOOP_QUANT_SIZES),
     Param("synctype", "Sync", "Setup", "choice", options=LOOP_SYNC_TYPES),
     Param("beatcount", "Beat #", "Setup", "number", 0, 512, 1, 1, "beats, 0 = Auto"),
-    POLY,
     *ENV_LFO,
 ]
 
