@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ## [Unreleased]
 
+### Added
+
+- Build: loop patches. 16 pads with the settings of the device's loop dashboard: Sound (level, pitch, filter, resonance, pan, overdrive, delay, reverb), Setup (Launch, Loop, Quant Size, Sync, Beat #, Poly), Env/LFO and a WAV tab. Beat # can be taken from the tempo in the file name. Up to 8 loop groups with name, loops and launch quantization, each playable together. Loop patches from the card can be edited in place or used as a template.
+
 ## [0.3.1] - 2026-11-27
 
 ### Added

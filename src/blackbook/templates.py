@@ -8,9 +8,13 @@ XML_HEADER = '<?xml version="1.0" encoding="UTF-8"?>\n'
 
 # Pad order of the cells in factory one-shot patches (celldisppos)
 ONESHOT_CELL_ORDER = [8, 0, 9, 1, 10, 2, 11, 3, 12, 4, 13, 5, 14, 6, 15, 7]
+# Pad order of the cells in loop patches saved by the device: bottom row, then top row
+LOOP_CELL_ORDER = [8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7]
+LOOP_GROUPS = 8
+# Ticks per beat in cliplength
+TICKS_PER_BEAT = 960
 
-TRACK_PARAMS = {
-    "samtrack": [
+_SAMTRACK = [
         ("selcellpos", "0"),
         ("celldisppos", "0"),
         ("cellname", "Track 1"),
@@ -30,7 +34,11 @@ TRACK_PARAMS = {
         ("midioutport", "0"),
         ("midioutchan", "0"),
         ("padrowoffset", "0"),
-    ],
+]
+
+TRACK_PARAMS = {
+    "samtrack": _SAMTRACK,
+    "looptrack": [("selcellpos", "8"), *_SAMTRACK[1:]],
     "multisamtrack": [
         ("selcellpos", "0"),
         ("celldisppos", "0"),
@@ -90,6 +98,48 @@ SAMINST_PARAMS = [
     ("celldisppos", "0"),
 ]
 
+# None marks an attribute that is only written when a value is given
+LOOPINST_PARAMS = [
+    ("gaindb", "0"),
+    ("pitch", "0"),
+    ("panpos", "0"),
+    ("cellmode", "1"),
+    ("samtrigtype", "2"),
+    ("loopmode", "1"),
+    ("reverse", "0"),
+    ("envattack", "0"),
+    ("envdecay", "0"),
+    ("envsus", "1000"),
+    ("envrel", "200"),
+    ("velamount", "0"),
+    ("outputbus", "0"),
+    ("polymode", "0"),
+    ("chokegrp", "0"),
+    ("dualfilcutoff", "0"),
+    ("res", "500"),
+    ("fx1send", "0"),
+    ("fx2send", "0"),
+    ("overdrive", "0"),
+    ("lfowave", "0"),
+    ("lforate", "100"),
+    ("lfoamount", "1000"),
+    ("lfokeytrig", "0"),
+    ("lfobeatsync", "0"),
+    ("lforatebeatsync", "0"),
+    ("celldisppos", "0"),
+    ("quantsize", "3"),
+    ("synctype", "5"),
+    ("beatcount", "0"),
+    ("cliplength", None),
+]
+
+LOOPGROUP_PARAMS = [
+    ("cellname", ""),
+    ("lgindex", "0"),
+    ("lgmask", "0"),
+    ("quantsizeseq", "1"),
+]
+
 SAMASST_PARAMS = [
     ("filename", ""),
     ("rootnote", "0"),
@@ -104,8 +154,7 @@ SAMASST_PARAMS = [
     ("loopend", "0"),
 ]
 
-NOTESEQ_PARAMS = {
-    "samtrack": [
+_SAMTRACK_SEQ = [
         ("cellname", ""),
         ("notesteplen", "10"),
         ("notestepcount", "16"),
@@ -113,7 +162,11 @@ NOTESEQ_PARAMS = {
         ("selcellpos", "0"),
         ("seqplayenable", "1"),
         ("quantsizeseq", "0"),
-    ],
+]
+
+NOTESEQ_PARAMS = {
+    "samtrack": _SAMTRACK_SEQ,
+    "looptrack": _SAMTRACK_SEQ,
     "multisamtrack": [
         ("cellname", ""),
         ("notesteplen", "10"),
@@ -130,7 +183,9 @@ def params(defaults: list[tuple[str, str]], values: dict[str, object] | None = N
     unknown = set(values) - {k for k, _ in defaults}
     if unknown:
         raise KeyError(f"unknown parameters: {sorted(unknown)}")
-    attrs = " ".join(f"{k}={quoteattr(str(values.get(k, v)))}" for k, v in defaults)
+    attrs = " ".join(
+        f"{k}={quoteattr(str(values.get(k, v)))}" for k, v in defaults if v is not None or values.get(k) is not None
+    )
     return f"<params {attrs}/>"
 
 
@@ -151,6 +206,22 @@ def saminst_cell(values: dict[str, object], indent: str = "            ") -> lis
     ]
 
 
+def loopinst_cell(values: dict[str, object], indent: str = "            ") -> list[str]:
+    return [
+        f'{indent}<cell type="loopinst">',
+        f"{indent}    {params(LOOPINST_PARAMS, values)}",
+        f"{indent}</cell>",
+    ]
+
+
+def loopgroup_cell(values: dict[str, object], indent: str = "            ") -> list[str]:
+    return [
+        f'{indent}<cell type="loopgroup">',
+        f"{indent}    {params(LOOPGROUP_PARAMS, values)}",
+        f"{indent}</cell>",
+    ]
+
+
 def noteseq_cell(track_type: str, indent: str = "            ") -> list[str]:
     return [
         f'{indent}<cell type="noteseq">',
@@ -160,7 +231,9 @@ def noteseq_cell(track_type: str, indent: str = "            ") -> list[str]:
     ]
 
 
-def document(track_type: str, track_values: dict[str, object], cells: list[str]) -> str:
+def document(
+    track_type: str, track_values: dict[str, object], cells: list[str], after: list[str] | None = None
+) -> str:
     lines = [
         "<document>",
         '    <session version="1">',
@@ -168,6 +241,7 @@ def document(track_type: str, track_values: dict[str, object], cells: list[str])
         f"            {params(TRACK_PARAMS[track_type], track_values)}",
         *cells,
         *noteseq_cell(track_type),
+        *(after or []),
         "        </track>",
         "    </session>",
         "</document>",
@@ -190,3 +264,16 @@ def multisample_patch(track_values: dict[str, object], inst: dict[str, object], 
     for zone in zones:
         cells += samasst_cell(zone)
     return document("multisamtrack", track_values, cells)
+
+
+def loop_patch(track_values: dict[str, object], pads: dict[int, tuple[dict, dict]], groups: list[dict]) -> str:
+    """pads maps celldisppos to (loopinst values, samasst values), groups holds the loop group values."""
+    cells: list[str] = []
+    for slot in LOOP_CELL_ORDER:
+        inst, asst = pads.get(slot, ({}, {}))
+        cells += loopinst_cell({**inst, "celldisppos": slot})
+        cells += samasst_cell(asst)
+    after: list[str] = []
+    for group in groups:
+        after += loopgroup_cell(group)
+    return document("looptrack", track_values, cells, after)

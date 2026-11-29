@@ -9,7 +9,10 @@ const state = {
   roots: [],
   browse: { root: "card", path: "Samples", entries: [] },
   buildType: "oneshot",
+  padParamsByType: { oneshot: [], loop: [] },
   pads: {},
+  // Loop groups of a loop patch; null follows the top row of pads as the device seeds them
+  loopGroups: null,
   selectedPad: null,
   zones: [],
   buildTags: new Set(),
@@ -202,6 +205,7 @@ function stopAll() {
   stop();
   wavePlayer.stop();
   padPreview.stop();
+  if (groupPreview.index != null) { groupPreview.stop(); renderLoopGroups(); }
   if (seqPlayer.playing) { seqPlayer.stop(); renderSequencer(); }
   markPlaying();
 }
@@ -524,7 +528,7 @@ async function showPatch(ref) {
     )
   );
 
-  const editable = summary && (summary.type === "OneShots" || summary.type === "SampInst");
+  const editable = summary && ["OneShots", "SampInst", "Loops"].includes(summary.type);
   const editButtons = editable
     ? el("div", { style: "margin-top:10px;display:flex;gap:8px" },
         isUser ? el("button", { class: "primary", onclick: () => loadIntoBuilder(ref, "edit") }, "Edit in builder") : null,
@@ -729,11 +733,16 @@ function buildBody() {
     base_ref: state.baseRef,
     mode: state.mode,
   };
-  if (state.buildType === "oneshot") {
+  if (state.buildType === "oneshot" || state.buildType === "loop") {
+    // Only parameters of this patch type, a pad pasted from the other type may carry more
+    const known = new Set(padParamsList().map((p) => p.key));
+    const isLoop = state.buildType === "loop";
     body.pads = Object.entries(state.pads).map(([slot, pad]) => ({
       slot: Number(slot), source: pad.source, loop_mode: pad.loop_mode || 0,
-      params: pad.params || {}, start: pad.start ?? null, length: pad.length ?? null,
+      params: Object.fromEntries(Object.entries(pad.params || {}).filter(([k]) => known.has(k))),
+      start: isLoop ? null : pad.start ?? null, length: isLoop ? null : pad.length ?? null,
     }));
+    if (isLoop) body.groups = state.loopGroups;
   } else {
     body.zones = state.zones.map((z) => ({
       source: z.source, root: z.root, key_low: z.key_low, key_high: z.key_high,
@@ -840,10 +849,19 @@ function renderPads() {
     })
   );
   renderPadEditor();
+  renderLoopGroups();
 }
 
+// Pad type of the pad grid: the project's Pads tab edits one-shot tracks, the builder its own type
+function padKind() {
+  if (typeof proj !== "undefined" && proj.padsOpen) return "oneshot";
+  return state.buildType === "loop" ? "loop" : "oneshot";
+}
+
+function padParamsList() { return state.padParamsByType[padKind()] || []; }
+
 function defaultPadParams() {
-  return Object.fromEntries((state.padParams || []).map((p) => [p.key, p.default]));
+  return Object.fromEntries(padParamsList().map((p) => [p.key, p.default]));
 }
 
 const PAD_TABS = ["Sound", "Setup", "Env/LFO", "WAV"];
@@ -853,13 +871,15 @@ function paramControl(pad, param) {
   const value = params[param.key] ?? param.default;
   const label = el("span", { class: "plabel" }, param.label);
   const rerender = () => renderPadEditor();
+  // The hints below the loop Setup tab depend on these values
+  const setupHints = param.group === "Setup" && padKind() === "loop";
   if (param.kind === "toggle") {
     return el("label", { class: "check" },
       el("input", { type: "checkbox", checked: value !== 0, onchange: (ev) => { params[param.key] = ev.target.checked ? 1 : 0; rerender(); } }), label);
   }
   if (param.kind === "choice") {
     return el("label", {}, label,
-      el("select", { onchange: (ev) => { params[param.key] = Number(ev.target.value); refreshPadGraphics(pad); } },
+      el("select", { onchange: (ev) => { params[param.key] = Number(ev.target.value); refreshPadGraphics(pad); if (setupHints) rerender(); } },
         param.options.map((name, i) => el("option", { value: i, selected: i === value }, name))));
   }
   const shown = value / param.scale;
@@ -873,7 +893,7 @@ function paramControl(pad, param) {
     if (from !== slider) slider.value = clamped;
     refreshPadGraphics(pad);
   };
-  number.addEventListener("change", () => set(number.value, number));
+  number.addEventListener("change", () => { set(number.value, number); if (setupHints) rerender(); });
   slider.addEventListener("input", () => set(slider.value, slider));
   // Double click resets to the default of a new pad, a second one brings the value back
   for (const node of [number, slider]) {
@@ -1287,7 +1307,8 @@ async function previewPad(pad) {
   gain.gain.value = Math.pow(10, (p.gaindb || 0) / 1000 / 20);
   const pan = ctx.createStereoPanner();
   pan.pan.value = Math.max(-1, Math.min(1, (p.panpos || 0) / 1000));
-  node.loop = audioOut.loop;
+  // A loop pad with Loop on repeats like on the device
+  node.loop = audioOut.loop || (padKind() === "loop" && p.loopmode === 1);
   node.connect(gain).connect(pan).connect(audioOut.master);
   node.onended = () => { if (padPreview.node === node) padPreview.node = null; markPlaying(); };
   padPreview.node = node;
@@ -1403,7 +1424,7 @@ function clipboardLabel() {
 
 document.addEventListener("keydown", (ev) => {
   if (!(ev.ctrlKey || ev.metaKey) || ev.altKey) return;
-  const inBuild = document.getElementById("view-build").classList.contains("active") && state.buildType === "oneshot";
+  const inBuild = document.getElementById("view-build").classList.contains("active") && ["oneshot", "loop"].includes(state.buildType);
   const inProject = typeof proj !== "undefined" && proj.padsOpen && document.getElementById("view-projects").classList.contains("active");
   if (!inBuild && !inProject) return;
   if (["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName) || document.querySelector("dialog[open]")) return;
@@ -1438,14 +1459,18 @@ function renderPadEditor() {
 
   pad.params = { ...defaultPadParams(), ...(pad.params || {}) };
   const tab = state.padTab || "Sound";
+  const isLoop = padKind() === "loop";
   let content;
   if (tab === "WAV") {
-    content = wavTab(pad, slot);
+    content = isLoop ? loopWavTab(pad, slot) : wavTab(pad, slot);
   } else {
-    const visible = (state.padParams || []).filter((p) => p.group === tab && (!p.when || (pad.params[p.when[0]] ?? 0) === p.when[1]));
+    const visible = padParamsList().filter((p) => p.group === tab && (!p.when || (pad.params[p.when[0]] ?? 0) === p.when[1]));
     content = [el("div", { class: "pad-form" }, visible.map((p) => paramControl(pad, p)))];
     if (tab === "Env/LFO") content.unshift(envLfoGraphics());
-    if (tab !== "Setup") {
+    if (tab === "Setup" && isLoop) content.push(beatHelper(pad, slot));
+    if (tab === "Sound" && isLoop) {
+      content.push(el("p", { class: "muted hint-small" }, "▶ plays the loop at its own tempo with level, pitch and pan, as the waveform preview on the device does. Time-stretching to the project tempo, filter, resonance, overdrive, delay and reverb are heard on the device only."));
+    } else if (tab !== "Setup") {
       content.push(el("p", { class: "muted hint-small" }, tab === "Env/LFO"
         ? "The envelope curve is an approximation: times follow the device manual (attack up to about 9 s, decay and release up to about 38 s), the exact curve shape is unknown. Envelope and LFO are heard on the device only."
         : "▶ plays the pad with level, pitch, pan, reverse, start and length. Filter, resonance, overdrive, delay and reverb are heard on the device only."));
@@ -1456,7 +1481,7 @@ function renderPadEditor() {
     el("div", { class: "pad-head" },
       el("span", { class: "pad-title" }, el("strong", {}, `Pad ${padNumber(slot)}: ${baseName(pad.source)}`), el("span", { class: "muted path" }, sourcePath(pad.source))),
       el("span", {},
-        el("button", { class: "small", title: "Preview with level, pitch, pan, reverse, start and length", onclick: () => previewPad(pad) }, "▶"), " ",
+        el("button", { class: "small", title: isLoop ? "Preview the loop with level, pitch and pan" : "Preview with level, pitch, pan, reverse, start and length", onclick: () => previewPad(pad) }, "▶"), " ",
         el("button", { class: "small", title: "Copy pad with all settings (Ctrl+C)", onclick: () => copyPad(slot) }, "Copy"), " ",
         state.padClipboard ? el("button", { class: "small", title: `Replace this pad with ${clipboardLabel()} (Ctrl+V)`, onclick: () => pastePad(slot) }, "Paste") : null,
         state.padClipboard ? " " : null,
@@ -1547,13 +1572,208 @@ function renderKeyboard() {
   kb.replaceChildren(...nodes);
 }
 
+// ---------- builder: loop pads and loop groups ----------
+
+// Tempo in the file name, as in "Drums_120BPM_Loop.wav" or "Pad 92 bpm.wav"
+function bpmFromName(name) {
+  const m = /(\d{2,3}(?:\.\d+)?)\s*[-_ ]?bpm/i.exec(name || "");
+  const bpm = m ? Number(m[1]) : 0;
+  return bpm >= 40 && bpm <= 300 ? bpm : 0;
+}
+
+async function padDuration(pad) {
+  if (pad.duration == null) {
+    try { pad.duration = (await api("GET", "/api/wavinfo?src=" + encodeURIComponent(pad.source))).duration; } catch (_) { pad.duration = 0; }
+  }
+  return pad.duration;
+}
+
+function beatHelper(pad, slot) {
+  const box = el("div", { class: "beat-help" }, el("span", { class: "muted" }, "Reading the file ..."));
+  padDuration(pad).then((seconds) => {
+    if (state.pads[slot] !== pad || !seconds) { box.replaceChildren(); return; }
+    const beats = pad.params.beatcount || 0;
+    const bpm = bpmFromName(baseName(pad.source));
+    const line = [`The file is ${seconds.toFixed(2)} s long.`];
+    if (bpm) {
+      const exact = (seconds * bpm) / 60;
+      const suggestion = Math.min(512, Math.max(1, Math.round(exact)));
+      const close = Math.abs(exact - suggestion) < 0.05;
+      line.push(` The name says ${bpm} BPM, that is ${close ? suggestion : "about " + exact.toFixed(2)} beats. `);
+      if (beats !== suggestion) {
+        line.push(el("button", { class: "small", title: "Set Beat # so the device does not have to guess the length",
+          onclick: () => { pad.params.beatcount = suggestion; renderPadEditor(); } }, `Set Beat # to ${suggestion}`));
+      }
+    }
+    const parts = [el("div", {}, ...line)];
+    if (beats > 0) parts.push(el("div", { class: "muted" }, `With ${beats} beats the loop's own tempo is ${((beats * 60) / seconds).toFixed(1)} BPM; the device stretches it to the project tempo.`));
+    else parts.push(el("div", { class: "muted" }, "Beat # 0 is Auto: the device detects the length itself."));
+    const p = pad.params;
+    if (p.quantsize === 8 || p.synctype === 6) {
+      parts.push(el("div", { class: "warn" }, "Quant Size or Sync is None: the loop plays at its own tempo, not synced to the project."));
+    }
+    if (p.synctype === 0) parts.push(el("div", { class: "warn" }, "Sync Slice needs slice markers in the WAV file."));
+    if (p.samtrigtype === 0 && p.loopmode === 1) parts.push(el("div", { class: "muted" }, "Launch Trigger plays the loop once, even with Loop on."));
+    box.replaceChildren(...parts);
+  });
+  return box;
+}
+
+function loopWavTab(pad, slot) {
+  const canvas = el("canvas", { class: "pad-wave" });
+  const info = el("span", { class: "muted" }, "Reading the file ...");
+  const view = new WaveView(canvas, { mode: "select", snap: () => false });
+  loadPcm(pad.source).then(({ rate, channels }) => {
+    if (state.pads[slot] !== pad) return;
+    view.setAudio(channels, rate);
+    view.draw();
+    info.textContent = `${view.frames} frames, ${fmtTime(view.frames, rate)}`;
+  }).catch((err) => { info.textContent = err.message; info.className = "err"; });
+  const loop = el("input", { type: "checkbox", checked: (pad.params.loopmode ?? 1) === 1,
+    onchange: (ev) => { pad.params.loopmode = ev.target.checked ? 1 : 0; } });
+  return [
+    el("div", { class: "wav-tools" },
+      el("button", { class: "small", onclick: () => {
+        if (wavePlayer.playing) return wavePlayer.stop();
+        const s = view.selection;
+        wavePlayer.play(view, s ? s.start : 0, s ? s.end : view.frames);
+      } }, "▶ Play"),
+      el("label", { class: "check", title: "Whether the loop repeats when it reaches the end, same as Loop in Setup" }, loop, "Loop"),
+      el("button", { class: "small", onclick: () => openAudioEditor(pad.source, { slot }) }, "Edit audio ..."),
+      info),
+    canvas,
+    el("p", { class: "muted hint-small" }, "A loop pad always plays the whole file, as on the device. Edit audio trims, fades and normalizes the WAV; Beat # in Setup tells the device how many beats the file covers."),
+  ];
+}
+
+const GROUP_QUANT_SIZES = ["2 bars", "1 bar", "1/2", "1/2T", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T", "1/64"];
+const LOOP_GROUP_COUNT = 8;
+
+function padStem(pad) {
+  const name = pad.source ? baseName(pad.source) : (pad.filename || "").split("\\").pop();
+  return name.replace(/\.wav$/i, "");
+}
+
+// The device seeds group n with the loop on the top-row pad with celldisppos n
+function defaultLoopGroups() {
+  return Array.from({ length: LOOP_GROUP_COUNT }, (_, i) => {
+    const pad = state.pads[i];
+    return pad ? { name: padStem(pad), mask: 1 << i, quant: 1 } : { name: "", mask: 0, quant: 1 };
+  });
+}
+
+function editLoopGroups(change) {
+  if (!state.loopGroups) state.loopGroups = defaultLoopGroups();
+  change(state.loopGroups);
+  renderLoopGroups();
+}
+
+const groupPreview = {
+  nodes: [],
+  index: null,
+  stop() {
+    this.nodes.forEach((n) => { try { n.stop(); } catch (_) { /* already stopped */ } });
+    this.nodes = [];
+    this.index = null;
+  },
+};
+
+async function previewLoopGroup(index, group) {
+  const same = groupPreview.index === index;
+  stopAll();
+  if (same) { renderLoopGroups(); return; }
+  const pads = Array.from({ length: 16 }, (_, s) => (group.mask >> s) & 1 ? state.pads[s] : null).filter((p) => p && p.source);
+  if (!pads.length) return;
+  let audios;
+  try { audios = await Promise.all(pads.map((p) => loadPcm(p.source))); } catch (err) { toast(err.message, true); return; }
+  const ctx = audioOut.context();
+  const when = ctx.currentTime + 0.05;
+  groupPreview.index = index;
+  pads.forEach((pad, i) => {
+    const audio = audios[i];
+    const p = pad.params || {};
+    const buffer = ctx.createBuffer(audio.channels.length, audio.channels[0].length, audio.rate);
+    audio.channels.forEach((data, c) => buffer.copyToChannel(data, c));
+    const node = ctx.createBufferSource();
+    node.buffer = buffer;
+    node.loop = (p.loopmode ?? 1) === 1;
+    node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
+    const gain = ctx.createGain();
+    gain.gain.value = Math.pow(10, (p.gaindb || 0) / 1000 / 20);
+    const pan = ctx.createStereoPanner();
+    pan.pan.value = Math.max(-1, Math.min(1, (p.panpos || 0) / 1000));
+    node.connect(gain).connect(pan).connect(audioOut.master);
+    node.start(when);
+    groupPreview.nodes.push(node);
+  });
+  renderLoopGroups();
+}
+
+function renderLoopGroups() {
+  const box = document.getElementById("b-loopgroups");
+  if (!box) return;
+  if (state.buildType !== "loop") { box.hidden = true; return; }
+  box.hidden = false;
+  const auto = !state.loopGroups;
+  const groups = state.loopGroups || defaultLoopGroups();
+  const rows = groups.map((group, index) => {
+    const cell = (slot) => {
+      const pad = state.pads[slot];
+      const on = (group.mask >> slot) & 1;
+      return el("button", {
+        class: "lg-cell" + (on ? " on" : "") + (pad ? "" : " empty"),
+        title: `Pad ${padNumber(slot)}${pad ? ": " + padStem(pad) : " (empty)"}`,
+        onclick: () => editLoopGroups((g) => { g[index].mask ^= 1 << slot; }),
+      });
+    };
+    const count = Array.from({ length: 16 }, (_, s) => (group.mask >> s) & 1).reduce((a, b) => a + b, 0);
+    return el("tr", {},
+      el("td", { class: "muted" }, String(index + 1)),
+      el("td", {}, el("input", { type: "text", class: "lg-name", value: group.name, maxlength: 64, placeholder: count ? "" : "empty group",
+        onchange: (ev) => editLoopGroups((g) => { g[index].name = ev.target.value.trim(); }) })),
+      el("td", {}, el("div", { class: "lg-grid" }, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].map(cell))),
+      el("td", {}, el("select", { title: "Launch quantization of the group",
+        onchange: (ev) => editLoopGroups((g) => { g[index].quant = Number(ev.target.value); }) },
+        GROUP_QUANT_SIZES.map((name, i) => el("option", { value: i, selected: i === group.quant }, name)))),
+      el("td", { class: "lg-actions" },
+        el("button", { class: "small" + (groupPreview.index === index ? " playing" : ""), disabled: !count,
+          title: "Play the loops of this group together at their own tempo", onclick: () => previewLoopGroup(index, group) }, groupPreview.index === index ? "■" : "▶"),
+        el("button", { class: "small", disabled: !count && !group.name, title: "Remove all loops from this group",
+          onclick: () => editLoopGroups((g) => { g[index] = { name: "", mask: 0, quant: g[index].quant }; }) }, "Clear")));
+  });
+  fill(box,
+    el("div", { class: "pad-head" },
+      el("div", { class: "label", style: "margin:0" }, "Loop groups"),
+      el("span", {},
+        auto ? el("span", { class: "muted" }, "following the top row ") : null,
+        el("button", { class: "small", disabled: auto, title: "Group n plays the loop on top-row pad n+8, as the device seeds new groups; groups then follow the top row again",
+          onclick: () => { state.loopGroups = null; renderLoopGroups(); } }, "Reset to device default"))),
+    el("table", { class: "lg-table" },
+      el("thead", {}, el("tr", {}, el("th", {}, "#"), el("th", {}, "Name"), el("th", {}, "Loops (pads 9-16 top, 1-8 bottom)"), el("th", {}, "Quant"), el("th", {}))),
+      el("tbody", {}, rows)),
+    el("p", { class: "muted hint-small" }, "A loop group is a set of loops that launch together from the Launch screen, like a sequence on other tracks. The longest loop sets the length of the group. Click the small pads to add or remove a loop. Until you change a group, group 1 to 8 play the loops on pads 9 to 16, as on the device."));
+}
+
 // ---------- builder: edit and template mode ----------
 
 function selectBuildType(type) {
+  const before = padKind();
   state.buildType = type;
   document.querySelectorAll(".seg button").forEach((b) => b.classList.toggle("active", b.dataset.type === type));
-  document.getElementById("b-oneshot").hidden = type !== "oneshot";
+  const padded = type === "oneshot" || type === "loop";
+  // While the project's Pads tab holds the pad grid, Build gets it back on closing
+  if (!(typeof proj !== "undefined" && proj.padsOpen)) document.getElementById("b-oneshot").hidden = !padded;
   document.getElementById("b-multisample").hidden = type !== "multisample";
+  document.getElementById("b-loopgroups").hidden = type !== "loop";
+  if (padded && padKind() !== before) {
+    // The samples stay on their pads; only the sound settings carry over, launch and loop settings start fresh
+    const sound = new Set(padParamsList().filter((p) => p.group === "Sound").map((p) => p.key));
+    Object.values(state.pads).forEach((pad) => {
+      const kept = Object.fromEntries(Object.entries(pad.params || {}).filter(([k]) => sound.has(k)));
+      pad.params = { ...defaultPadParams(), ...kept };
+    });
+    renderPads();
+  }
 }
 
 function renderMode() {
@@ -1587,6 +1807,7 @@ function resetBuilder() {
   state.baseRef = null;
   state.pads = {};
   state.zones = [];
+  state.loopGroups = null;
   state.selectedPad = null;
   state.buildTags.clear();
   document.getElementById("b-name").value = "";
@@ -1613,9 +1834,10 @@ async function loadIntoBuilder(ref, mode, switchView = true, acknowledged = fals
   tagChips(document.getElementById("b-tags"), state.buildTags);
   document.getElementById("b-name").value = mode === "edit" ? data.name : data.name + " copy";
   selectBuildType(data.type);
-  if (data.type === "oneshot") {
+  if (data.type === "oneshot" || data.type === "loop") {
     state.pads = {};
     data.pads.forEach((p) => { state.pads[p.slot] = p; });
+    state.loopGroups = data.type === "loop" ? data.groups : null;
     state.selectedPad = data.pads.length ? PAD_SLOTS_BY_NUMBER.find((s) => state.pads[s]) : null;
     renderPads();
   } else {
@@ -2301,7 +2523,8 @@ async function refreshBackupIfVisible() {
 async function start() {
   setupAudioControls();
   const info = await api("GET", "/api/info");
-  state.padParams = await api("GET", "/api/padparams");
+  const [oneshotParams, loopParams] = await Promise.all([api("GET", "/api/padparams?kind=oneshot"), api("GET", "/api/padparams?kind=loop")]);
+  state.padParamsByType = { oneshot: oneshotParams, loop: loopParams };
   state.roots = info.roots;
   state.cardPath = info.card;
   await loadLibrary();

@@ -16,21 +16,21 @@ blackbook is free and stays free. If it helps you, you can buy me a coffee on [K
 
 | Status | What |
 |---|---|
-| In progress | Acceptance of Change patch and the Samples tab |
+| In progress | Acceptance of loop patches, Change patch and the Samples tab |
 | Next | MIDI CC numbers shown on the controls, piano roll for multisample, slicer and shredder sequences |
-| Then | Slicer, loop, shredder, multisample loop points, audio editor markers and loop points |
+| Then | Slicer, shredder, multisample loop points, audio editor markers and loop points |
 | Later | External editor (Reaper), project tools (pack, clean, rename), sample organization, card and firmware tools |
-| Done | Samples tab for all WAVs on the card, change the patch of a project track, projects view like the device, step sequencer for one-shot tracks with playback, Euclid and humanize, pads and MIDI channels per track, sample rename with reference update, patch list, tags, one-shot pad editor with all device settings, waveform and audio editor (pads, patches, projects, overwrite with reference update), multisample basics, backup, installer, updates, eject |
+| Done | Loop patches with loop groups, Samples tab for all WAVs on the card, change the patch of a project track, projects view like the device, step sequencer for one-shot tracks with playback, Euclid and humanize, pads and MIDI channels per track, sample rename with reference update, patch list, tags, one-shot pad editor with all device settings, waveform and audio editor (pads, patches, projects, overwrite with reference update), multisample basics, backup, installer, updates, eject |
 
 ## What it does
 
 - **Patches:** all factory and user patches with type and tag filter. Listen to samples and previews.
 - **Samples:** every WAV on the card with where it is used; clean up recordings: play, edit, rename, delete unused files.
 - **Tags:** tag your own patches, as on the device.
-- **Build:** one-shot kits on 16 pads with all pad settings of the device (sound, setup, envelope, LFO, start and length), and multisample instruments, by drag and drop. Key and velocity ranges are read from the file names.
+- **Build:** one-shot kits on 16 pads with all pad settings of the device (sound, setup, envelope, LFO, start and length), loop banks on 16 pads with launch, sync, beat count and up to 8 loop groups, and multisample instruments, by drag and drop. Key and velocity ranges are read from the file names, the beat count of a loop from the tempo in its name.
 - **Edit:** change your own patches in place. Sequences, modulation and everything blackbook does not know stay untouched.
 - **Audio editor:** waveform view, trim, fades, gain, normalize and reverse with undo, edges snap to zero crossings so nothing clicks. Open it from a pad, the patch list or a project. Save as a new file, or overwrite the original: every patch and project that uses it is adjusted.
-- **Templates:** any one-shot or multisample patch, also factory patches, as a starting point for a new one.
+- **Templates:** any one-shot, loop or multisample patch, also factory patches, as a starting point for a new one.
 - **Projects:** tracks as on the device, step sequencer for one-shot tracks with playback, free note placement and a Euclidean generator, the pads of a track edited right in the project, MIDI channels per track, missing samples and unused files.
 - **Backup:** snapshots of the card with history, comparison and restore. Automatic when the card is connected, and before and after blackbook writes. Restoring a single WAV shows where it is used.
 

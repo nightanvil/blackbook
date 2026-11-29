@@ -23,7 +23,18 @@ from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import audioedit, builder, padparams, patchedit, projectseq, samplelib, sampleupdate, settings, updater
+from . import (
+    audioedit,
+    builder,
+    padparams,
+    patchedit,
+    projectseq,
+    samplelib,
+    sampleupdate,
+    settings,
+    templates,
+    updater,
+)
 from .backup import Backup
 from .card import Card, browse
 from .carddetect import find_cards
@@ -162,6 +173,12 @@ class ZoneIn(BaseModel):
     vel_root: int = 64
 
 
+class LoopGroupIn(BaseModel):
+    name: str = ""
+    mask: int = 0
+    quant: int = 1
+
+
 class BuildIn(BaseModel):
     type: str
     name: str
@@ -170,6 +187,8 @@ class BuildIn(BaseModel):
     gain: float = 0.0
     pads: list[PadIn] = Field(default_factory=list)
     zones: list[ZoneIn] = Field(default_factory=list)
+    # Loop patches: None leaves the groups of the base patch as they are, or seeds them as the device does
+    groups: list[LoopGroupIn] | None = None
     # Existing patch as starting point: mode 'edit' changes it in place, 'copy' saves a new patch
     base_ref: str | None = None
     mode: str = "new"
@@ -410,7 +429,7 @@ def create_app(
 
     def make_plan(body: BuildIn) -> builder.Plan:
         base = make_base(body)
-        if body.type == "oneshot":
+        if body.type in ("oneshot", "loop"):
             pads = {
                 p.slot: builder.Pad(
                     source=sources.resolve(p.source) if p.source else None,
@@ -426,6 +445,13 @@ def create_app(
                 )
                 for p in body.pads
             }
+            if body.type == "loop":
+                groups = (
+                    None
+                    if body.groups is None
+                    else [builder.LoopGroup(g.name.strip(), g.mask, g.quant) for g in body.groups]
+                )
+                return builder.plan_loop(card, builder.LoopSpec(body.name.strip(), body.tags, pads, groups), base)
             spec = builder.OneShotSpec(body.name.strip(), body.tags, pads, body.track_gain)
             return builder.plan_oneshot(card, spec, base)
         if body.type == "multisample":
@@ -936,8 +962,10 @@ def create_app(
         return {"ok": True}
 
     @app.get("/api/padparams")
-    def pad_params() -> list[dict]:
-        return padparams.describe()
+    def pad_params(kind: str = "oneshot") -> list[dict]:
+        if kind not in padparams.TABLES:
+            raise HTTPException(400, f"unknown pad type: {kind}")
+        return padparams.describe(kind)
 
     def wav_frames(source: str | None) -> int | None:
         if source is None:
@@ -957,9 +985,27 @@ def create_app(
             adjusted.append(f"pad {builder.pad_number(slot)}")
         return {"start": start, "length": length, "frames": frames}
 
+    def loop_groups_of(all_cells: list) -> list[dict] | None:
+        """Loop groups by lgindex; None when the patch has none, the device then seeds them from the top row."""
+        groups: dict[int, dict] = {}
+        for cell in all_cells:
+            if cell.type != "loopgroup":
+                continue
+            a = cell.attrs
+            try:
+                index = int(a.get("lgindex", ""))
+                mask = int(a.get("lgmask", 0) or 0)
+                quant = int(a.get("quantsizeseq", 1) or 0)
+            except ValueError:
+                continue
+            groups.setdefault(index, {"name": a.get("cellname", ""), "mask": mask, "quant": quant})
+        if not groups:
+            return None
+        return [groups.get(i, {"name": "", "mask": 0, "quant": 1}) for i in range(templates.LOOP_GROUPS)]
+
     @app.get("/api/patch/load")
     def patch_load(ref: str) -> dict:
-        """Builder state of an existing one-shot or multisample patch."""
+        """Builder state of an existing one-shot, loop or multisample patch."""
         try:
             patch_dir = card.patch_dir(ref)
         except FileNotFoundError as exc:
@@ -987,12 +1033,14 @@ def create_app(
             "is_user": root == "UserPatches",
             "tags": card.load_index(root).tags_for(ref),
         }
-        if track_type == "samtrack":
+        if track_type in ("samtrack", "looptrack"):
+            kind = "loop" if track_type == "looptrack" else "oneshot"
+            inst_type = "loopinst" if kind == "loop" else "saminst"
             pads = []
             missing = []
             adjusted: list[str] = []
             for i, cell in enumerate(all_cells):
-                if cell.type != "saminst" or "celldisppos" not in cell.attrs:
+                if cell.type != inst_type or "celldisppos" not in cell.attrs:
                     continue
                 nxt = all_cells[i + 1] if i + 1 < len(all_cells) and all_cells[i + 1].type == "samasst" else None
                 filename = nxt.attrs.get("filename", "") if nxt else ""
@@ -1009,11 +1057,13 @@ def create_app(
                         "source": source,
                         "filename": filename,
                         "loop_mode": int(a.get("loopmodes", 0) or 0),
-                        "params": padparams.read(a),
+                        "params": padparams.read(a, kind),
                         **window_within(nxt.attrs, wav_frames(source), slot, adjusted),
                     }
                 )
-            result.update(type="oneshot", pads=pads, missing=missing, adjusted=adjusted)
+            result.update(type=kind, pads=pads, missing=missing, adjusted=adjusted)
+            if kind == "loop":
+                result["groups"] = loop_groups_of(all_cells)
         elif track_type == "multisamtrack":
             inst = next((c for c in all_cells if c.type == "saminst"), None)
             zones = []

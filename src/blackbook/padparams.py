@@ -1,17 +1,20 @@
-"""Per-pad parameters of one-shot patches: XML name, range and display.
+"""Per-pad parameters of one-shot and loop patches: XML name, range and display.
 
 XML values are integers. Numeric parameters are shown as xml / scale in the given unit. Ranges follow
-the device manual (blackbox 2 firmware 1.1, one-shot track). Choice values follow the order in the manual;
-all encodings were confirmed with a probe patch saved on the device.
+the device manual (blackbox 2 firmware 1.1, one-shot and loop track). Choice values follow the order in the
+manual. The one-shot encodings were confirmed with a probe patch saved on the device; the loop-only
+parameters (Quant Size, Sync, Beat #) follow the manual order and the factory loop patches.
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
-from .templates import SAMINST_PARAMS
+from .templates import LOOPINST_PARAMS, SAMINST_PARAMS
 
 LFO_SHAPES = ["Rev Saw", "Saw", "Triangle", "Pos Tri", "Sine", "Pos Sine", "Square", "Pos Square", "Random"]
+LOOP_QUANT_SIZES = ["8 bars", "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16", "None"]
+LOOP_SYNC_TYPES = ["Slice", "1 bar", "1/2", "1/4", "1/8", "1/16", "None"]
 LFO_SYNC_RATES = [
     "8 bars", "4 bars", "2 bars", "1 bar", "1/2", "1/2T", "1/4", "1/4T",
     "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T", "1/64",
@@ -41,7 +44,7 @@ class Param:
         return round(self.min * self.scale), round(self.max * self.scale)
 
 
-PARAMS: list[Param] = [
+SOUND = [
     Param("gaindb", "Level", "Sound", "number", -96, 12, 1000, 0.1, "dB"),
     Param("pitch", "Pitch", "Sound", "number", -24, 24, 1000, 0.01, "st"),
     Param("dualfilcutoff", "Filter", "Sound", "number", -100, 100),
@@ -50,14 +53,15 @@ PARAMS: list[Param] = [
     Param("overdrive", "Overdrive", "Sound", "number"),
     Param("fx1send", "Delay", "Sound", "number"),
     Param("fx2send", "Reverb", "Sound", "number"),
-    Param("reverse", "Reverse", "Setup", "toggle"),
-    Param("samtrigtype", "Launch", "Setup", "choice", options=["Trigger", "Gate", "Toggle"]),
-    Param(
-        "polymode", "Poly", "Setup", "choice",
-        options=["Mono", "Poly 2", "Poly 4", "Poly 6", "Poly 8", "Poly X"],
-    ),
-    Param("chokegrp", "Choke Grp", "Setup", "choice", options=["None", "A", "B", "C", "D"]),
-    Param("interpqual", "Interp", "Setup", "choice", options=["Normal", "HighQ"]),
+]
+
+LAUNCH = Param("samtrigtype", "Launch", "Setup", "choice", options=["Trigger", "Gate", "Toggle"])
+POLY = Param(
+    "polymode", "Poly", "Setup", "choice",
+    options=["Mono", "Poly 2", "Poly 4", "Poly 6", "Poly 8", "Poly X"],
+)
+
+ENV_LFO = [
     Param("envattack", "Attack", "Env/LFO", "number"),
     Param("envdecay", "Decay", "Env/LFO", "number"),
     Param("envsus", "Sustain", "Env/LFO", "number"),
@@ -74,19 +78,49 @@ PARAMS: list[Param] = [
     Param("lfokeytrig", "Restart", "Env/LFO", "toggle"),
 ]
 
-BY_KEY = {p.key: p for p in PARAMS}
-DEFAULTS = {key: int(value) for key, value in SAMINST_PARAMS if key in BY_KEY}
+PARAMS: list[Param] = [
+    *SOUND,
+    Param("reverse", "Reverse", "Setup", "toggle"),
+    LAUNCH,
+    POLY,
+    Param("chokegrp", "Choke Grp", "Setup", "choice", options=["None", "A", "B", "C", "D"]),
+    Param("interpqual", "Interp", "Setup", "choice", options=["Normal", "HighQ"]),
+    *ENV_LFO,
+]
+
+# Beat # 0 is Auto: the device detects the length itself
+LOOP_PARAMS: list[Param] = [
+    *SOUND,
+    LAUNCH,
+    Param("loopmode", "Loop", "Setup", "toggle"),
+    Param("quantsize", "Quant Size", "Setup", "choice", options=LOOP_QUANT_SIZES),
+    Param("synctype", "Sync", "Setup", "choice", options=LOOP_SYNC_TYPES),
+    Param("beatcount", "Beat #", "Setup", "number", 0, 512, 1, 1, "beats, 0 = Auto"),
+    POLY,
+    *ENV_LFO,
+]
+
+TABLES = {"oneshot": PARAMS, "loop": LOOP_PARAMS}
+BY_TYPE = {kind: {p.key: p for p in table} for kind, table in TABLES.items()}
+BY_KEY = BY_TYPE["oneshot"]
+DEFAULTS_BY_TYPE = {
+    "oneshot": {key: int(value) for key, value in SAMINST_PARAMS if key in BY_TYPE["oneshot"]},
+    "loop": {key: int(value) for key, value in LOOPINST_PARAMS if key in BY_TYPE["loop"]},
+}
+DEFAULTS = DEFAULTS_BY_TYPE["oneshot"]
 
 
-def describe() -> list[dict]:
+def describe(kind: str = "oneshot") -> list[dict]:
     """Parameter table for the frontend, with the XML default of a new pad."""
-    return [asdict(p) | {"default": DEFAULTS.get(p.key, 0)} for p in PARAMS]
+    defaults = DEFAULTS_BY_TYPE[kind]
+    return [asdict(p) | {"default": defaults.get(p.key, 0)} for p in TABLES[kind]]
 
 
-def validate(values: dict[str, int], label: str) -> list[str]:
+def validate(values: dict[str, int], label: str, kind: str = "oneshot") -> list[str]:
     errors = []
+    known = BY_TYPE[kind]
     for key, value in values.items():
-        param = BY_KEY.get(key)
+        param = known.get(key)
         if param is None:
             errors.append(f"{label}: unknown parameter {key}")
             continue
@@ -96,10 +130,10 @@ def validate(values: dict[str, int], label: str) -> list[str]:
     return errors
 
 
-def read(attrs: dict[str, str]) -> dict[str, int]:
-    """Known parameters of a saminst cell; values that are not integers are left out."""
+def read(attrs: dict[str, str], kind: str = "oneshot") -> dict[str, int]:
+    """Known parameters of a saminst or loopinst cell; values that are not integers are left out."""
     result = {}
-    for key in BY_KEY:
+    for key in BY_TYPE[kind]:
         try:
             result[key] = int(attrs[key])
         except (KeyError, ValueError):

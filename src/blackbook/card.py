@@ -135,7 +135,7 @@ class Card:
                         resolved=self.relative(resolved) if resolved and resolved.is_file() else None,
                         samlen=int(attrs.get("samlen", "0") or 0),
                         attrs=attrs,
-                        slot=int(slot) if slot is not None and track.get("type") == "samtrack" else None,
+                        slot=int(slot) if slot is not None and track.get("type") in ("samtrack", "looptrack") else None,
                         instrument=last_instrument if track.get("type") == "samtrack" else {},
                     )
                 )

@@ -47,8 +47,11 @@ def cells(text: str) -> list[Cell]:
 
 
 def set_attrs(params_text: str, values: dict[str, object]) -> str:
-    """Replace attribute values in a <params .../> element, appending missing ones."""
+    """Replace attribute values in a <params .../> element, appending missing ones; None removes one."""
     for key, value in values.items():
+        if value is None:
+            params_text = re.sub(r"\s+" + re.escape(key) + r'="[^"]*"', "", params_text, count=1)
+            continue
         encoded = escape(str(value), {'"': "&quot;"})
         pattern = re.compile(r"(\b" + re.escape(key) + r'=")[^"]*(")')
         if pattern.search(params_text):
@@ -87,18 +90,24 @@ class Editor:
         return text
 
 
-def edit_oneshot(text: str, updates: dict[int, tuple[dict, dict]]) -> tuple[str, list[str]]:
-    """updates maps celldisppos to (saminst values, samasst values)."""
+def edit_oneshot(
+    text: str, updates: dict[int, tuple[dict, dict]], inst_type: str = "saminst"
+) -> tuple[str, list[str]]:
+    """updates maps celldisppos to (instrument values, samasst values).
+
+    inst_type is saminst for one-shot tracks and loopinst for loop tracks.
+    """
     editor = Editor(text)
     errors: list[str] = []
+    new_inst = templates.loopinst_cell if inst_type == "loopinst" else templates.saminst_cell
     slots = {}
     for i, cell in enumerate(editor.cells):
-        if cell.type == "saminst" and "celldisppos" in cell.attrs:
+        if cell.type == inst_type and "celldisppos" in cell.attrs:
             nxt = editor.cells[i + 1] if i + 1 < len(editor.cells) and editor.cells[i + 1].type == "samasst" else None
             slots[int(cell.attrs["celldisppos"])] = (cell, nxt)
 
     # Pads the device never used have no cells; new ones go after the last sample cell
-    sample_cells = [c for c in editor.cells if c.type in ("saminst", "samasst")]
+    sample_cells = [c for c in editor.cells if c.type in (inst_type, "samasst")]
     anchor = sample_cells[-1] if sample_cells else None
     new_cells: list[str] = []
 
@@ -110,7 +119,9 @@ def edit_oneshot(text: str, updates: dict[int, tuple[dict, dict]]) -> tuple[str,
                 number = slot - 7 if slot >= 8 else slot + 9
                 errors.append(f"pad {number}: base patch has no sample cells to place it next to")
                 continue
-            new_cells += templates.saminst_cell({**inst_values, "celldisppos": slot}, anchor.indent)
+            new_cells += new_inst(
+                {k: v for k, v in inst_values.items() if v is not None} | {"celldisppos": slot}, anchor.indent
+            )
             new_cells += templates.samasst_cell(asst_values, anchor.indent)
             continue
         inst, asst = slots[slot]
@@ -160,6 +171,35 @@ def edit_multisample(
             indent = anchor.indent
             block = "".join("\n".join(templates.samasst_cell(values, indent)) + "\n" for values in add)
             editor.insert(anchor.end, block)
+    return editor.result(), errors
+
+
+def edit_loop_groups(text: str, groups: list[dict]) -> tuple[str, list[str]]:
+    """Set name, mask and quantization of the loop groups; groups[i] belongs to lgindex i.
+
+    Existing loopgroup cells keep all other attributes, missing ones are added after the last cell of the track.
+    """
+    editor = Editor(text)
+    errors: list[str] = []
+    existing = {}
+    for cell in editor.cells:
+        if cell.type == "loopgroup":
+            try:
+                existing.setdefault(int(cell.attrs.get("lgindex", "")), cell)
+            except ValueError:
+                continue
+    missing: list[str] = []
+    anchor = editor.cells[-1] if editor.cells else None
+    for index, values in enumerate(groups):
+        if index in existing:
+            editor.update_params(existing[index], values)
+        elif anchor is None:
+            errors.append("base patch has no cells to place the loop groups next to")
+            break
+        else:
+            missing += templates.loopgroup_cell({**values, "lgindex": index}, anchor.indent)
+    if missing and anchor is not None:
+        editor.insert(anchor.end, "\n".join(missing) + "\n")
     return editor.result(), errors
 
 

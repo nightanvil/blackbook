@@ -48,6 +48,25 @@ class OneShotSpec:
 
 
 @dataclass
+class LoopGroup:
+    name: str = ""
+    # Bit n is the pad with celldisppos n
+    mask: int = 0
+    # Launch quantization of the group, index as quantsizeseq of a sequence (1 = 1 bar)
+    quant: int = 1
+
+
+@dataclass
+class LoopSpec:
+    name: str
+    tags: list[str]
+    pads: dict[int, Pad]
+    # None seeds the groups as the device does: group n plays the pad with celldisppos n (top row)
+    groups: list[LoopGroup] | None = None
+    track_gain: float = 0.0
+
+
+@dataclass
 class MultisampleZone:
     source: Path
     zone: Zone
@@ -195,11 +214,65 @@ def copies_for(names: dict[Path, str], infos: dict[Path, WavInfo], base: Base | 
     return result
 
 
+PAD_KINDS = {
+    # kind: (patch folder, instrument cell type)
+    "oneshot": ("OneShots", "saminst"),
+    "loop": ("Loops", "loopinst"),
+}
+
+LOOP_GROUP_NAME_MAX = 64
+SEQ_QUANT_SIZES = 13
+
+
 def plan_oneshot(card: Card, spec: OneShotSpec, base: Base | None = None) -> Plan:
+    return plan_pads(card, "oneshot", spec, base)
+
+
+def plan_loop(card: Card, spec: LoopSpec, base: Base | None = None) -> Plan:
+    return plan_pads(card, "loop", spec, base)
+
+
+def default_loop_groups(pads: dict[int, Pad]) -> list[LoopGroup]:
+    """Groups as the device seeds them: group n plays the loop on the top-row pad with celldisppos n."""
+    groups = []
+    for slot in range(templates.LOOP_GROUPS):
+        pad = pads.get(slot)
+        if pad is not None and pad.source is not None:
+            groups.append(LoopGroup(pad.source.stem, 1 << slot))
+        else:
+            groups.append(LoopGroup())
+    return groups
+
+
+def check_loop_groups(groups: list[LoopGroup], pads: dict[int, Pad], errors: list[str], warnings: list[str]) -> None:
+    if len(groups) > templates.LOOP_GROUPS:
+        errors.append(f"a loop track holds at most {templates.LOOP_GROUPS} loop groups")
+    for index, group in enumerate(groups[: templates.LOOP_GROUPS]):
+        label = f"loop group {index + 1}"
+        if not 0 <= group.mask <= 0xFFFF:
+            errors.append(f"{label}: invalid pad selection")
+            continue
+        if not 0 <= group.quant < SEQ_QUANT_SIZES:
+            errors.append(f"{label}: invalid quant size {group.quant}")
+        if len(group.name) > LOOP_GROUP_NAME_MAX:
+            errors.append(f"{label}: name longer than {LOOP_GROUP_NAME_MAX} characters")
+        empty = [s for s in range(16) if group.mask >> s & 1 and s not in pads]
+        if empty:
+            warnings.append(
+                f"{label} contains empty pads: " + ", ".join(str(pad_number(s)) for s in sorted(empty, key=pad_number))
+            )
+
+
+def plan_pads(card: Card, kind: str, spec: OneShotSpec | LoopSpec, base: Base | None = None) -> Plan:
+    type_dir, inst_type = PAD_KINDS[kind]
+    is_loop = kind == "loop"
     errors: list[str] = []
     warnings: list[str] = []
-    target, ref = resolve_target(card, "OneShots", spec.name, base, errors, warnings)
+    target, ref = resolve_target(card, type_dir, spec.name, base, errors, warnings)
     mode = base.mode if base else "new"
+
+    if base is not None and is_loop and 'type="looptrack"' not in base.text:
+        errors.append("the base patch is not a loop patch")
 
     active = {slot: pad for slot, pad in spec.pads.items() if pad.source is not None}
     if not spec.pads:
@@ -211,7 +284,7 @@ def plan_oneshot(card: Card, spec: OneShotSpec, base: Base | None = None) -> Pla
             errors.append(f"invalid pad {slot}")
             continue
         label = f"pad {pad_number(slot)}"
-        errors += padparams.validate(pad.params, label)
+        errors += padparams.validate(pad.params, label, kind)
         info = check_wav(pad.source, label, errors, warnings)
         if info:
             infos[pad.source] = info
@@ -220,19 +293,38 @@ def plan_oneshot(card: Card, spec: OneShotSpec, base: Base | None = None) -> Pla
                 length = info.frames - start if pad.length is None else pad.length
                 if start < 0 or length < 0 or start + length > info.frames:
                     errors.append(f"{label}: start {start} and length {length} exceed the {info.frames} frames of the file")
+            if is_loop and pad.params.get("synctype") == 0 and not info.cues:
+                warnings.append(f"{label}: Sync Slice needs slice markers in the WAV, this file has none")
+
+    groups: list[LoopGroup] | None = None
+    if is_loop:
+        groups = spec.groups
+        if groups is None and base is None:
+            groups = default_loop_groups(spec.pads)
+        if groups is not None:
+            check_loop_groups(groups, spec.pads, errors, warnings)
 
     names = assign_names([pad.source for _, pad in sorted(active.items())], base.patch_dir if base else None)
 
-    def inst_values(pad: Pad) -> dict:
-        return {
-            "gaindb": milli(pad.gain),
-            "pitch": milli(pad.pitch),
-            "panpos": pad.pan,
-            "chokegrp": pad.choke_group,
-            "reverse": int(pad.reverse),
-            "loopmodes": pad.loop_mode,
-            **pad.params,
-        }
+    def inst_values(pad: Pad, same_file: bool) -> dict:
+        if not is_loop:
+            return {
+                "gaindb": milli(pad.gain),
+                "pitch": milli(pad.pitch),
+                "panpos": pad.pan,
+                "chokegrp": pad.choke_group,
+                "reverse": int(pad.reverse),
+                "loopmodes": pad.loop_mode,
+                **pad.params,
+            }
+        values: dict = dict(pad.params)
+        beats = values.get("beatcount")
+        if beats:
+            values["cliplength"] = beats * templates.TICKS_PER_BEAT
+        elif beats == 0 and not same_file:
+            # Auto: the device measures a new file itself
+            values["cliplength"] = None
+        return values
 
     def window(pad: Pad) -> dict:
         if pad.start is None and pad.length is None:
@@ -251,10 +343,18 @@ def plan_oneshot(card: Card, spec: OneShotSpec, base: Base | None = None) -> Pla
             "loopend": frames,
         } | window(pad)
 
+    def group_values(group: LoopGroup) -> dict:
+        return {"cellname": group.name, "lgmask": group.mask, "quantsizeseq": group.quant}
+
     samples_changed = base is None
     if base is None:
-        pads_xml = {slot: (inst_values(pad), new_sample(pad)) for slot, pad in active.items()}
-        xml = templates.oneshot_patch({"cellname": spec.name, "trkgain": milli(spec.track_gain)}, pads_xml)
+        pads_xml = {slot: (inst_values(pad, False), new_sample(pad)) for slot, pad in active.items()}
+        track = {"cellname": spec.name, "trkgain": milli(spec.track_gain)}
+        if is_loop:
+            group_xml = [group_values(g) | {"lgindex": i} for i, g in enumerate(groups[: templates.LOOP_GROUPS])]
+            xml = templates.loop_patch(track, pads_xml, group_xml)
+        else:
+            xml = templates.oneshot_patch(track, pads_xml)
         xml_bom = True
     else:
         existing = {
@@ -265,7 +365,7 @@ def plan_oneshot(card: Card, spec: OneShotSpec, base: Base | None = None) -> Pla
             )
             for cells_ in [patchedit.cells(base.text)]
             for i, c in enumerate(cells_)
-            if c.type == "saminst" and "celldisppos" in c.attrs
+            if c.type == inst_type and "celldisppos" in c.attrs
         }
         updates: dict[int, tuple[dict, dict]] = {}
         for slot, pad in active.items():
@@ -274,13 +374,18 @@ def plan_oneshot(card: Card, spec: OneShotSpec, base: Base | None = None) -> Pla
             )
             sample = window(pad) if same_file else new_sample(pad)
             samples_changed |= bool(sample)
-            updates[slot] = (inst_values(pad), sample)
+            updates[slot] = (inst_values(pad, same_file), sample)
         for slot, filename in existing.items():
-            if filename and slot not in spec.pads:
+            if filename and not filename.endswith("\\") and slot not in spec.pads:
                 updates[slot] = ({}, {"filename": "", "samstart": 0, "samlen": 0, "loopstart": 0, "loopend": 0})
                 samples_changed = True
-        xml, edit_errors = patchedit.edit_oneshot(base.text, updates)
+        xml, edit_errors = patchedit.edit_oneshot(base.text, updates, inst_type)
         errors += edit_errors
+        if groups is not None:
+            xml, group_errors = patchedit.edit_loop_groups(
+                xml, [group_values(g) for g in groups[: templates.LOOP_GROUPS]]
+            )
+            errors += group_errors
         if mode == "copy":
             xml = patchedit.set_track_params(xml, {"cellname": spec.name})
         xml_bom = base.has_bom
@@ -295,10 +400,15 @@ def plan_oneshot(card: Card, spec: OneShotSpec, base: Base | None = None) -> Pla
 
     preview = None
     if not errors and samples_changed and active:
-        segments = [infos_audio(pad.source, infos[pad.source], 0.5) for _, pad in sorted(active.items())]
+        ordered = sorted(active.items(), key=lambda item: pad_number(item[0]))
+        if is_loop:
+            # Two seconds of each of the first four loops in pad order
+            segments = [infos_audio(pad.source, infos[pad.source], 2.0) for _, pad in ordered[:4]]
+        else:
+            segments = [infos_audio(pad.source, infos[pad.source], 0.5) for _, pad in sorted(active.items())]
         preview = build_preview(segments)
 
-    return Plan("OneShots", mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
+    return Plan(type_dir, mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
 
 
 def plan_multisample(card: Card, spec: MultisampleSpec, base: Base | None = None) -> Plan:
