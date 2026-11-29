@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import shutil
@@ -35,6 +36,9 @@ from . import (
     templates,
     updater,
 )
+from . import (
+    log as applog,
+)
 from .backup import Backup
 from .card import Card, browse
 from .carddetect import find_cards
@@ -46,9 +50,31 @@ from .references import find_references
 from .snapshot import CONFIG_NAME, MIRROR, SnapshotError, SnapshotRepo, default_target, git_executable
 from .wav import WavError, read_audio, read_info
 
+log = logging.getLogger("blackbook.server")
+
 STATIC_DIR = Path(__file__).parent / "static"
+# Requests that run all the time while the page is open; logged only when slow or failing
+QUIET_PATHS = ("/static/", "/api/audio", "/api/pcm", "/api/card/status", "/api/progress", "/api/log", "/api/wavinfo")
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+# Requests that change files on the card; they run one after the other
+CARD_WRITES = {
+    "/api/build/apply": "saving a patch",
+    "/api/project/change-patch": "changing a patch in a project",
+    "/api/project/sequences": "saving a project",
+    "/api/sample/rename": "renaming a sample",
+    "/api/sample/delete": "deleting a sample",
+    "/api/sample/relink": "replacing a sample",
+    "/api/patch/tags": "saving tags",
+    "/api/backup/restore": "restoring from the backup",
+}
+
+
+def card_write(path: str) -> str | None:
+    """What a request that changes files on the card does, None for other requests."""
+    if path.startswith("/api/audio-edit/") and path.endswith("/write"):
+        return "writing an edited sample"
+    return CARD_WRITES.get(path)
 
 DAMAGED_XML = (
     "{name} is empty or damaged. This happens when the card is removed before a save has reached it."
@@ -388,6 +414,56 @@ def create_app(
 
     app = FastAPI(title="blackbook", lifespan=lifespan)
     app.state.restart_requested = False
+    # One write to the card at a time; a second click while a save runs gets a clear answer instead of a race
+    write_lock = threading.Lock()
+    progress: dict = {"active": False, "what": "", "step": "", "done": 0, "total": 0}
+
+    @app.middleware("http")
+    async def one_write_at_a_time(request: Request, call_next):
+        path = request.url.path
+        if request.method not in WRITE_METHODS or not card_write(path):
+            return await call_next(request)
+        if not write_lock.acquire(blocking=False):
+            log.warning("refused %s %s: another write is running (%s)", request.method, path, progress["what"])
+            detail = f"Another save is still running ({progress['what']}). Wait until it has finished."
+            return JSONResponse({"detail": detail}, status_code=409)
+        progress.update(active=True, what=card_write(path), step="Starting", done=0, total=0)
+        try:
+            return await call_next(request)
+        finally:
+            progress.update(active=False, step="", done=0, total=0)
+            write_lock.release()
+
+    def report(step: str, done: int, total: int) -> None:
+        progress.update(step=step, done=done, total=total)
+
+    @app.middleware("http")
+    async def log_requests(request: Request, call_next):
+        started = time.monotonic()
+        path = request.url.path
+        try:
+            response = await call_next(request)
+        except Exception:
+            log.exception("%s %s failed", request.method, path)
+            raise
+        seconds = time.monotonic() - started
+        if path == "/favicon.ico":
+            return response
+        quiet = request.method == "GET" and (path == "/" or path.startswith(QUIET_PATHS))
+        if response.status_code >= 400 or seconds > 2 or (request.method != "GET" and not quiet):
+            level = logging.WARNING if response.status_code >= 400 else logging.INFO
+            log.log(level, "%s %s -> %d in %.2f s", request.method, path, response.status_code, seconds)
+        elif not quiet and seconds > 0.5:
+            log.info("%s %s -> %d in %.2f s", request.method, path, response.status_code, seconds)
+        return response
+
+    @app.get("/api/progress")
+    def write_progress() -> dict:
+        return dict(progress)
+
+    @app.get("/api/log")
+    def log_lines(lines: int = 300) -> dict:
+        return {"path": str(applog.LOG_PATH), "lines": applog.tail(max(1, min(lines, 2000)))}
 
     @app.middleware("http")
     async def revalidate_ui(request: Request, call_next):
@@ -1375,20 +1451,27 @@ def create_app(
             "errors": plan.errors,
             "warnings": plan.warnings,
             "files": [{"source": str(c.source), "name": c.target_name, "info": c.info} for c in plan.copies],
-            "preview_seconds": round(len(plan.preview) / builder.PREVIEW_RATE, 2) if plan.preview is not None else 0,
+            "preview_seconds": plan.preview_seconds,
             "tags": plan.tags,
             "xml": plan.xml,
         }
 
     @app.post("/api/build/apply")
     def build_apply(body: BuildIn) -> dict:
+        progress["what"] = f"saving {body.name.strip() or 'a patch'}"
+        report("Checking the patch", 0, 0)
         plan = make_plan(body)
         if not plan.ok:
+            log.warning("not written %s: %s", plan.target_ref, "; ".join(plan.errors))
             raise HTTPException(400, "; ".join(plan.errors))
         what = f"{'saving' if plan.mode == 'edit' else 'creating'} {plan.target_ref}"
+        report("Backup snapshot before writing", 0, 0)
         snapshots.before_write(what)
-        written = builder.apply(card, plan, backup)
+        written = builder.apply(card, plan, backup, report)
+        report("Backup snapshot after writing", len(plan.copies), len(plan.copies))
         snapshots.after_write(what)
+        report("Writing everything to the card", len(plan.copies), len(plan.copies))
+        flush_to_disk()
         return {"ref": plan.target_ref, "written": written}
 
     # ---------- backup ----------

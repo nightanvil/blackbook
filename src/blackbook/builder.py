@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import os
 import shutil
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -17,7 +20,13 @@ from .mapping import Zone
 from .patchindex import PatchIndex
 from .wav import WavError, WavInfo, read_audio, read_info, resample, to_stereo, write_pcm24
 
+log = logging.getLogger("blackbook.builder")
+
+# Called with a step text, files done and files in total while a patch is written
+Progress = Callable[[str, int, int], None]
+
 PREVIEW_RATE = 48000
+PREVIEW_GAP = 0.05
 SUPPORTED_RATES = {44100, 48000}
 SUPPORTED_BITS = {16, 24}
 
@@ -114,13 +123,38 @@ class Plan:
     xml_bom: bool
     copies: list[FileCopy]
     tags: list[str]
-    preview: np.ndarray | None
+    # Parts of preview.wav as (file, info, seconds); None leaves the preview of the patch as it is
+    preview_parts: list[tuple[Path, WavInfo | None, float]] | None
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
+    _preview: np.ndarray | None = field(default=None, repr=False)
 
     @property
     def ok(self) -> bool:
         return not self.errors
+
+    @property
+    def preview_seconds(self) -> float:
+        """Length of preview.wav without reading any audio."""
+        if self.preview_parts is None:
+            return 0.0
+        total = 0.0
+        for path, info, seconds in self.preview_parts:
+            try:
+                info = info or read_info(path)
+                total += min(info.duration, seconds) + PREVIEW_GAP
+            except (WavError, OSError):
+                continue
+        return round(total, 2)
+
+    @property
+    def preview(self) -> np.ndarray | None:
+        """preview.wav audio, rendered on first use; reading only the start of each file."""
+        if self.preview_parts is None:
+            return None
+        if self._preview is None:
+            self._preview = build_preview([infos_audio(p, i, s) for p, i, s in self.preview_parts])
+        return self._preview
 
 
 def pad_number(slot: int) -> int:
@@ -403,10 +437,9 @@ def plan_pads(card: Card, kind: str, spec: OneShotSpec | LoopSpec, base: Base | 
         ordered = sorted(active.items(), key=lambda item: pad_number(item[0]))
         if is_loop:
             # Two seconds of each of the first four loops in pad order
-            segments = [infos_audio(pad.source, infos[pad.source], 2.0) for _, pad in ordered[:4]]
+            preview = [(pad.source, infos[pad.source], 2.0) for _, pad in ordered[:4]]
         else:
-            segments = [infos_audio(pad.source, infos[pad.source], 0.5) for _, pad in sorted(active.items())]
-        preview = build_preview(segments)
+            preview = [(pad.source, infos[pad.source], 0.5) for _, pad in sorted(active.items())]
 
     return Plan(type_dir, mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
 
@@ -492,7 +525,7 @@ def plan_multisample(card: Card, spec: MultisampleSpec, base: Base | None = None
 
     preview = None
     if not errors and samples_changed and ordered:
-        preview = build_preview([infos_audio(pick_preview_zone(ordered).source, None, 2.0)])
+        preview = [(pick_preview_zone(ordered).source, None, 2.0)]
 
     return Plan("SampInst", mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
 
@@ -506,7 +539,9 @@ def pick_preview_zone(zones: list[MultisampleZone]) -> MultisampleZone:
 
 
 def infos_audio(path: Path, info: WavInfo | None, max_seconds: float) -> np.ndarray:
-    data, rate = read_audio(path, info)
+    info = info or read_info(path)
+    # Only the part that ends up in the preview is read and resampled
+    data, rate = read_audio(path, info, int(max_seconds * info.sample_rate) + 2)
     data = to_stereo(resample(data, rate, PREVIEW_RATE))
     limit = int(max_seconds * PREVIEW_RATE)
     if len(data) > limit:
@@ -518,7 +553,7 @@ def infos_audio(path: Path, info: WavInfo | None, max_seconds: float) -> np.ndar
 
 def build_preview(segments: list[np.ndarray]) -> np.ndarray:
     """Concatenate segments with short gaps and normalize to -1 dBFS."""
-    gap = np.zeros((int(0.05 * PREVIEW_RATE), 2), dtype=np.float32)
+    gap = np.zeros((int(PREVIEW_GAP * PREVIEW_RATE), 2), dtype=np.float32)
     parts: list[np.ndarray] = []
     for segment in segments:
         parts += [segment, gap]
@@ -529,16 +564,20 @@ def build_preview(segments: list[np.ndarray]) -> np.ndarray:
     return audio.astype(np.float32)
 
 
-def apply(card: Card, plan: Plan, backup: Backup) -> list[str]:
+def apply(card: Card, plan: Plan, backup: Backup, progress: Progress | None = None) -> list[str]:
     """Write the patch and update UserPatches/patchindex.xml. Returns written paths."""
     if not plan.ok:
         raise ValueError("plan contains errors")
+    progress = progress or (lambda _step, _done, _total: None)
     xml_bytes = (("﻿" if plan.xml_bom else "") + plan.xml).encode("utf-8")
+    started = time.monotonic()
+    size = sum(c.source.stat().st_size for c in plan.copies if c.source.is_file())
+    log.info("writing %s (%s): %d samples, %.1f MB", plan.target_ref, plan.mode, len(plan.copies), size / 1e6)
 
     if plan.mode == "edit":
-        written = write_in_place(card, plan, backup, xml_bytes)
+        written = write_in_place(card, plan, backup, xml_bytes, progress)
     else:
-        written = write_new(card, plan, backup, xml_bytes)
+        written = write_new(card, plan, backup, xml_bytes, progress)
 
     index_path = card.index_path("UserPatches")
     index = PatchIndex(index_path)
@@ -547,10 +586,26 @@ def apply(card: Card, plan: Plan, backup: Backup) -> list[str]:
         index.set_tags(plan.target_ref, plan.tags)
         index.save()
         written.append(card.relative(index_path))
+    log.info("written %s in %.1f s", plan.target_ref, time.monotonic() - started)
     return written
 
 
-def write_new(card: Card, plan: Plan, backup: Backup, xml_bytes: bytes) -> list[str]:
+def copy_samples(plan: Plan, folder: Path, progress: Progress, on_copied=None) -> None:
+    total = len(plan.copies)
+    for done, copy in enumerate(plan.copies):
+        progress(f"Copying {copy.target_name}", done, total)
+        started = time.monotonic()
+        target = folder / copy.target_name
+        if on_copied is not None and target.exists():
+            raise FileExistsError(target)
+        shutil.copyfile(copy.source, target)
+        log.info("copied %s (%.1f MB) in %.1f s", copy.target_name, target.stat().st_size / 1e6, time.monotonic() - started)
+        if on_copied is not None:
+            on_copied(target)
+    progress("Writing patch.xml and preview.wav", total, total)
+
+
+def write_new(card: Card, plan: Plan, backup: Backup, xml_bytes: bytes, progress: Progress) -> list[str]:
     if plan.target_dir.exists():
         raise FileExistsError(plan.target_dir)
     tmp_dir = plan.target_dir.with_name(plan.target_dir.name + ".blackbook-tmp")
@@ -558,8 +613,7 @@ def write_new(card: Card, plan: Plan, backup: Backup, xml_bytes: bytes) -> list[
         shutil.rmtree(tmp_dir)
     tmp_dir.mkdir(parents=True)
     try:
-        for copy in plan.copies:
-            shutil.copyfile(copy.source, tmp_dir / copy.target_name)
+        copy_samples(plan, tmp_dir, progress)
         (tmp_dir / "patch.xml").write_bytes(xml_bytes)
         if plan.preview is not None:
             write_pcm24(tmp_dir / "preview.wav", plan.preview, PREVIEW_RATE)
@@ -571,15 +625,14 @@ def write_new(card: Card, plan: Plan, backup: Backup, xml_bytes: bytes) -> list[
     return [card.relative(p) for p in sorted(plan.target_dir.iterdir())]
 
 
-def write_in_place(card: Card, plan: Plan, backup: Backup, xml_bytes: bytes) -> list[str]:
+def write_in_place(card: Card, plan: Plan, backup: Backup, xml_bytes: bytes, progress: Progress) -> list[str]:
     written: list[str] = []
-    for copy in plan.copies:
-        target = plan.target_dir / copy.target_name
-        if target.exists():
-            raise FileExistsError(target)
-        shutil.copyfile(copy.source, target)
+
+    def copied(target: Path) -> None:
         backup.record_created(target)
         written.append(card.relative(target))
+
+    copy_samples(plan, plan.target_dir, progress, copied)
 
     xml_path = plan.target_dir / "patch.xml"
     backup.save(xml_path)

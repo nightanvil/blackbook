@@ -8,6 +8,19 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from blackbook import log, settings
+
+
+@pytest.fixture(autouse=True)
+def isolated_settings(tmp_path: Path, monkeypatch):
+    """Tests never read the settings, backup target or log file of the installation."""
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings" / "settings.json")
+    monkeypatch.setattr(log, "LOG_PATH", tmp_path / "settings" / "blackbook.log")
+    yield
+    for handler in list(log.logger.handlers):
+        log.logger.removeHandler(handler)
+        handler.close()
+
 
 def make_wav(
     path: Path,

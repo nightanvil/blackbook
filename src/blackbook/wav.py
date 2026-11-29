@@ -107,12 +107,16 @@ def read_info(path: Path) -> WavInfo:
     )
 
 
-def read_audio(path: Path, info: WavInfo | None = None) -> tuple[np.ndarray, int]:
-    """Return audio as float32 array with shape (frames, channels) and the sample rate."""
+def read_audio(path: Path, info: WavInfo | None = None, max_frames: int | None = None) -> tuple[np.ndarray, int]:
+    """Return audio as float32 array with shape (frames, channels) and the sample rate.
+
+    max_frames reads only the start of the file.
+    """
     info = info or read_info(path)
+    frames = info.frames if max_frames is None else min(info.frames, max(0, max_frames))
     with open(path, "rb") as fh:
         fh.seek(info.data_offset)
-        raw = fh.read(info.frames * info.channels * (info.bits // 8))
+        raw = fh.read(frames * info.channels * (info.bits // 8))
 
     ch = info.channels
     if info.format_tag == FORMAT_FLOAT:

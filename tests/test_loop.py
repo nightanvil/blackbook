@@ -182,3 +182,47 @@ def test_loop_api_roundtrip(card: Path, tmp_path: Path) -> None:
 
         detail = client.get("/api/patch", params={"ref": "UserPatches\\Loops\\Grooves"}).json()
         assert {s["slot"] for s in detail["samples"] if s["filename"]} == {0, 8}
+
+
+def test_second_save_waits_for_the_first(card: Path, tmp_path: Path, monkeypatch) -> None:
+    import threading
+
+    from blackbook import log
+
+    started, release = threading.Event(), threading.Event()
+    real_apply = builder.apply
+
+    def slow_apply(*args, **kwargs):
+        started.set()
+        release.wait(5)
+        return real_apply(*args, **kwargs)
+
+    monkeypatch.setattr(builder, "apply", slow_apply)
+    log.setup()
+    pad = {"slot": 0, "source": "card:Samples/Pack/BD.wav", "params": {}}
+    body = {"type": "loop", "name": "Slow", "pads": [pad]}
+    app = create_app(card, [], tmp_path / "copies", inbox_dir=tmp_path / "inbox")
+    with TestClient(app) as client:
+        first: dict = {}
+        worker = threading.Thread(target=lambda: first.update(r=client.post("/api/build/apply", json=body)))
+        worker.start()
+        assert started.wait(5)
+        assert client.get("/api/progress").json()["active"]
+        second = client.post("/api/build/apply", json=body)
+        assert second.status_code == 409
+        assert "still running" in second.json()["detail"]
+        release.set()
+        worker.join(10)
+        assert first["r"].status_code == 200
+        assert not client.get("/api/progress").json()["active"]
+        lines = client.get("/api/log").json()["lines"]
+        assert any("written UserPatches\\Loops\\Slow" in line for line in lines)
+        assert any("409" in line for line in lines)
+
+
+def test_preview_reads_only_the_start(card: Path) -> None:
+    long_loop = make_wav(card / "Samples" / "Long.wav", frames=44100 * 30)
+    c = Card(card)
+    plan = builder.plan_loop(c, builder.LoopSpec("Long", [], {0: builder.Pad(long_loop)}))
+    assert plan.ok and plan.preview_seconds == 2.05
+    assert abs(len(plan.preview) / builder.PREVIEW_RATE - 2.05) < 0.01

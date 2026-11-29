@@ -61,7 +61,11 @@ def serve(argv: list[str]) -> None:
 
     import uvicorn
 
+    from . import __version__, log
     from .server import create_app
+
+    log_path = log.setup()
+    log.logger.info("blackbook %s starting, card %s, port %d", __version__, card_path, args.port)
 
     app = create_app(
         card_path,
@@ -80,6 +84,7 @@ def serve(argv: list[str]) -> None:
         print("(or insert the card into a card reader). blackbook picks it up by itself.")
     else:
         print(f"card not found at {card_path}, waiting for it (switch the blackbox to microSD mode)")
+    print(f"log: {log_path}")
     print("Keep this window open while you use blackbook. Close it to stop blackbook.")
     if not args.no_browser:
         webbrowser.open(url)

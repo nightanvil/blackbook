@@ -406,6 +406,30 @@ function closeHelp() {
 }
 
 document.getElementById("help-btn").addEventListener("click", () => openHelp());
+
+async function showLog() {
+  const dialog = document.getElementById("message-dialog");
+  const pre = el("pre", { class: "log-view" }, "Loading ...");
+  const path = el("p", { class: "muted hint-small" });
+  const load = async () => {
+    try {
+      const data = await api("GET", "/api/log?lines=500");
+      pre.textContent = data.lines.length ? data.lines.join("\n") : "The log is empty.";
+      path.textContent = `File: ${data.path}. Attach it to a bug report if something went wrong.`;
+      pre.scrollTop = pre.scrollHeight;
+    } catch (err) { pre.textContent = err.message; }
+  };
+  fill(document.getElementById("message-content"), el("h2", {}, "Log"), path, pre);
+  fill(document.getElementById("message-actions"),
+    el("button", { onclick: () => navigator.clipboard.writeText(pre.textContent).then(() => toast("Log copied")).catch(() => toast("Copy failed", true)) }, "Copy"),
+    el("button", { onclick: load }, "Refresh"),
+    el("button", { class: "primary", onclick: () => dialog.close() }, "Close"));
+  dialog.classList.add("wide");
+  dialog.onclose = () => { dialog.classList.remove("wide"); dialog.onclose = null; };
+  dialog.showModal();
+  await load();
+}
+document.getElementById("log-btn").addEventListener("click", showLog);
 document.getElementById("help-close").addEventListener("click", closeHelp);
 document.getElementById("help").addEventListener("click", (ev) => { if (ev.target.id === "help") closeHelp(); });
 
@@ -752,14 +776,27 @@ function buildBody() {
   return body;
 }
 
+// Review and save can take a while with long samples on a slow card; the buttons stay locked meanwhile
+function setSaving(saving, label) {
+  state.saving = saving;
+  const planBtn = document.getElementById("b-plan");
+  planBtn.disabled = saving || state.cardPresent === false;
+  planBtn.classList.toggle("busy", saving);
+  planBtn.textContent = saving ? label : "Review & save";
+}
+
 document.getElementById("b-plan").addEventListener("click", async () => {
+  if (state.saving) return;
   const body = buildBody();
   let plan;
+  setSaving(true, "Checking ...");
   try {
     plan = await api("POST", "/api/build/plan", body);
   } catch (err) {
     toast(err.message, true);
     return;
+  } finally {
+    setSaving(false);
   }
   state.pendingBody = body;
   const content = document.getElementById("plan-content");
@@ -771,25 +808,66 @@ document.getElementById("b-plan").addEventListener("click", async () => {
     el("table", {}, el("tbody", {}, plan.files.map((f) => el("tr", {}, el("td", {}, f.name), el("td", { class: "muted" }, f.info), el("td", { class: "muted" }, f.source))))),
     el("div", { class: "label" }, "Tags"),
     el("div", {}, plan.tags.length ? plan.tags.join(", ") : el("span", { class: "muted" }, "none, the patch gets no index entry")),
-    el("details", {}, el("summary", { class: "label" }, "patch.xml"), el("pre", {}, plan.xml))
+    el("details", {}, el("summary", { class: "label" }, "patch.xml"), el("pre", {}, plan.xml)),
+    el("div", { id: "plan-progress", class: "save-progress", hidden: true })
   );
   document.getElementById("plan-apply").disabled = !plan.ok;
+  document.getElementById("plan-cancel").disabled = false;
   document.getElementById("plan-dialog").showModal();
 });
 
 document.getElementById("plan-cancel").addEventListener("click", () => document.getElementById("plan-dialog").close());
+// Esc must not close the dialog while the card is being written
+document.getElementById("plan-dialog").addEventListener("cancel", (ev) => { if (state.saving) ev.preventDefault(); });
+
+function showSaveProgress(box, info) {
+  const share = info.total ? info.done / info.total : 0;
+  fill(box,
+    el("div", { class: "save-step" }, el("span", { class: "spinner" }), info.step || "Writing to the card ...",
+      info.total ? el("span", { class: "muted" }, ` (${Math.min(info.done + 1, info.total)} of ${info.total})`) : null),
+    el("div", { class: "save-bar" }, el("span", { style: `width:${Math.round(share * 100)}%` })),
+    el("p", { class: "muted hint-small" }, "Long samples take a while on the card. Keep the card connected and this window open."));
+}
 
 document.getElementById("plan-apply").addEventListener("click", async () => {
+  if (state.saving) return;
+  const apply = document.getElementById("plan-apply");
+  const cancel = document.getElementById("plan-cancel");
+  const box = document.getElementById("plan-progress");
+  apply.disabled = true;
+  cancel.disabled = true;
+  apply.textContent = "Writing ...";
+  setSaving(true, "Saving ...");
+  box.hidden = false;
+  showSaveProgress(box, { step: "Starting", done: 0, total: 0 });
+  const timer = setInterval(async () => {
+    try {
+      const info = await api("GET", "/api/progress");
+      if (info.active && state.saving) showSaveProgress(box, info);
+    } catch (_) { /* next poll */ }
+  }, 400);
+  let result;
   try {
-    const result = await api("POST", "/api/build/apply", state.pendingBody);
-    document.getElementById("plan-dialog").close();
-    toast(`Written ${result.ref.replaceAll("\\", "/")} (${result.written.length} files). Use Eject before you unplug the card.`);
-    await loadLibrary();
-    // Continue with the saved patch in edit mode without asking again
-    await loadIntoBuilder(result.ref, "edit", false, true);
+    result = await api("POST", "/api/build/apply", state.pendingBody);
   } catch (err) {
+    clearInterval(timer);
+    setSaving(false);
+    apply.textContent = "Write to card";
+    apply.disabled = false;
+    cancel.disabled = false;
+    box.hidden = true;
     toast(err.message, true);
+    return;
   }
+  clearInterval(timer);
+  setSaving(false);
+  apply.textContent = "Write to card";
+  cancel.disabled = false;
+  document.getElementById("plan-dialog").close();
+  toast(`Written ${result.ref.replaceAll("\\", "/")} (${result.written.length} files). Use Eject before you unplug the card.`);
+  await loadLibrary();
+  // Continue with the saved patch in edit mode without asking again
+  await loadIntoBuilder(result.ref, "edit", false, true);
 });
 
 // ---------- builder: one-shot ----------
@@ -2219,7 +2297,7 @@ async function pollCard() {
   indicator.setAttribute("aria-label", text);
   indicator.className = "iconbtn cardicon " + (present ? "ok" : state.cardEjected ? "off" : "err");
   document.getElementById("eject-btn").disabled = !present;
-  document.getElementById("b-plan").disabled = !present;
+  document.getElementById("b-plan").disabled = !present || !!state.saving;
   if (present && state.cardPresent === false) {
     toast("Card connected again, patches and projects reloaded");
     await loadLibrary();
