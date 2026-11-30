@@ -2608,27 +2608,39 @@ document.getElementById("bk-config-save").addEventListener("click", async () => 
 // ---------- card connection ----------
 
 async function pollCard() {
-  let present = false;
+  let status = { present: false, available: false, source: "card", sync: null };
   try {
-    present = (await api("GET", "/api/card/status")).present;
+    status = await api("GET", "/api/card/status");
   } catch (_) { /* server unreachable */ }
+  const present = status.present;
+  // available: the source the views work on (card or local clone) can be read and written
+  const available = status.available;
   if (present) state.cardEjected = false;
   const indicator = document.getElementById("card-state");
-  const text = present
-    ? `Card connected${state.cardPath ? ": " + state.cardPath : ""}`
+  const onClone = status.source === "clone";
+  const text = (present
+    ? "Card connected"
     : state.cardEjected
       ? "Card ejected, safe to remove. blackbook finds it again when you connect it."
-      : "Card not connected: switch the blackbox to microSD mode";
+      : "Card not connected: switch the blackbox to microSD mode")
+    + (onClone ? ". The views work on the local clone." : present && state.cardPath ? `: ${state.cardPath}` : "");
   indicator.title = text;
   indicator.setAttribute("aria-label", text);
   indicator.className = "iconbtn cardicon " + (present ? "ok" : state.cardEjected ? "off" : "err");
   document.getElementById("eject-btn").disabled = !present;
-  document.getElementById("b-plan").disabled = !present || !!state.saving;
-  if (present && state.cardPresent === false) {
-    toast("Card connected again, patches and projects reloaded");
+  document.getElementById("b-plan").disabled = !available || !!state.saving;
+  // A new source or a finished sync changes what the views show
+  const dataKey = `${status.source}|${status.sync ? status.sync.last_sync : ""}`;
+  const reload = (available && state.cardPresent === false) || (state.dataKey !== undefined && state.dataKey !== dataKey);
+  state.dataKey = dataKey;
+  state.physPresent = present;
+  state.cardPresent = available;
+  if (status.sync) applySyncState(status.sync);
+  if (reload) {
+    toast(state.cardPresent === false ? "Card connected again, patches and projects reloaded" : "Patches and projects reloaded");
     await loadLibrary();
+    loadProjects();
   }
-  state.cardPresent = present;
   await refreshBackupIfVisible();
   await showCodeCommit();
 }
@@ -2644,9 +2656,230 @@ document.getElementById("eject-btn").addEventListener("click", async (ev) => {
   } catch (err) {
     await showMessage("The card could not be ejected", err.message);
   } finally {
-    button.disabled = !state.cardPresent;
+    button.disabled = !state.physPresent;
   }
 });
+
+// ---------- local clone of the card ----------
+
+function formatTime(seconds) {
+  if (!seconds) return "never";
+  const d = new Date(seconds * 1000);
+  return d.toLocaleString([], { dateStyle: "short", timeStyle: "short" });
+}
+
+function applySyncState(sync) {
+  state.syncState = sync;
+  const btn = document.getElementById("sync-btn");
+  const onClone = sync.source === "clone";
+  btn.classList.toggle("on", !!sync.enabled && !onClone && !sync.notice);
+  btn.classList.toggle("clone", onClone);
+  btn.classList.toggle("wait", !!sync.notice && !onClone);
+  btn.title = onClone
+    ? "Sync: the views work on the local clone of the card"
+    : sync.notice ? `Sync: ${sync.notice}`
+      : sync.enabled ? `Sync on, last sync ${formatTime(sync.last_sync)}` : "Sync: local clone of the card (off)";
+  if (!document.getElementById("sync-menu").hidden) renderSyncMenu();
+}
+
+function renderSyncMenu() {
+  const menu = document.getElementById("sync-menu");
+  const sync = state.syncState || { available: false };
+  const toggle = el("input", { type: "checkbox" });
+  toggle.checked = !!sync.enabled;
+  toggle.disabled = !sync.available || !!state.syncBusy;
+  toggle.addEventListener("change", () => setSyncEnabled(toggle.checked));
+  const srcButton = (name, label, enabled) => {
+    const b = el("button", { type: "button", "aria-pressed": String(sync.source === name), onclick: () => switchSource(name) }, label);
+    b.disabled = !enabled || !!state.syncBusy;
+    return b;
+  };
+  const canClone = sync.enabled && sync.exists;
+  const now = el("button", { class: "small primary", onclick: () => { closeSyncMenu(); openSyncDialog(); } }, "Sync now");
+  now.disabled = !sync.enabled || !state.physPresent || !!state.syncBusy;
+  now.title = !state.physPresent ? "Connect the card to sync" : "Compare card and clone and copy the changes both ways";
+  fill(menu,
+    el("h3", {}, "Local clone of the card"),
+    el("label", { class: "check", title: sync.available ? "" : "Set up the backup first: the clone is stored in the backup folder" },
+      toggle, "Sync with the local clone"),
+    sync.available ? null : el("p", { class: "muted hint-small" }, "Set up the backup first, the clone is stored in the backup folder."),
+    el("div", { class: "row" }, el("span", {}, "Work on"),
+      el("div", { class: "srcsw", role: "group", "aria-label": "Source" },
+        srcButton("card", "Card", true),
+        Object.assign(srcButton("clone", "Clone", canClone), { title: canClone ? "Work on the local clone" : "Sync once with the card connected to create the clone" }))),
+    sync.notice ? el("p", { class: "notice" }, sync.notice) : null,
+    sync.enabled ? el("div", { class: "row" }, el("span", { class: "muted" }, `Last sync: ${formatTime(sync.last_sync)}`), now) : null,
+    sync.enabled && sync.last_result ? el("p", { class: "muted hint-small" }, `Last result: ${sync.last_result}`) : null,
+    sync.path ? el("p", { class: "muted hint-small path" }, sync.path) : null);
+}
+
+function closeSyncMenu() {
+  document.getElementById("sync-menu").hidden = true;
+  document.getElementById("sync-btn").setAttribute("aria-expanded", "false");
+}
+
+document.getElementById("sync-btn").addEventListener("click", async (ev) => {
+  ev.stopPropagation();
+  const menu = document.getElementById("sync-menu");
+  if (!menu.hidden) { closeSyncMenu(); return; }
+  try { applySyncState(await api("GET", "/api/sync/status")); } catch (_) { /* keep the last state */ }
+  menu.hidden = false;
+  document.getElementById("sync-btn").setAttribute("aria-expanded", "true");
+  renderSyncMenu();
+});
+
+document.addEventListener("click", (ev) => {
+  const menu = document.getElementById("sync-menu");
+  if (!menu.hidden && !ev.target.closest(".syncwrap")) closeSyncMenu();
+});
+
+document.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") closeSyncMenu();
+});
+
+async function setSyncEnabled(enabled) {
+  try {
+    applySyncState(await api("PUT", "/api/sync/enabled", { enabled }));
+  } catch (err) {
+    toast(err.message, true);
+    renderSyncMenu();
+    return;
+  }
+  await pollCard();
+  if (enabled && !state.syncState.exists) {
+    closeSyncMenu();
+    if (!state.physPresent) {
+      await showMessage("Sync is on", "Connect the card: the first sync creates the clone. After that you can work on the clone without the card.");
+      return;
+    }
+    await openSyncDialog();
+  }
+}
+
+// Ask to sync before the views move to the other side, so they show the current state
+async function switchSource(name) {
+  const sync = state.syncState;
+  if (!sync || sync.source === name) return;
+  closeSyncMenu();
+  if (state.physPresent && sync.enabled && sync.exists) {
+    let plan = null;
+    try { plan = await api("GET", "/api/sync/plan"); } catch (_) { /* switch without asking */ }
+    if (plan && plan.changes) {
+      const choice = await showMessage("Sync first?",
+        `Card and clone differ in ${plan.changes} files. Sync them before you switch to the ${name}?`,
+        [{ label: "Cancel", value: null }, { label: "Switch without sync", value: "switch" }, { label: "Sync first", value: "sync", primary: true }]);
+      if (!choice) return;
+      if (choice === "sync" && !(await openSyncDialog(plan))) return;
+    }
+  }
+  try {
+    applySyncState(await api("PUT", "/api/sync/source", { source: name }));
+    toast(name === "clone" ? "Working on the local clone" : "Working on the card");
+  } catch (err) {
+    toast(err.message, true);
+  }
+  await pollCard();
+}
+
+function syncList(title, paths, count) {
+  if (!count) return null;
+  const more = count > paths.length ? el("li", { class: "muted" }, `and ${count - paths.length} more`) : null;
+  return el("details", { class: "sync-list" }, el("summary", {}, `${title}: ${count}`),
+    el("ul", {}, paths.map((p) => el("li", {}, p)), more));
+}
+
+// Shows what a sync does and runs it. Resolves true when the sync ran.
+async function openSyncDialog(knownPlan = null) {
+  let plan = knownPlan;
+  if (!plan) {
+    try {
+      plan = await api("GET", "/api/sync/plan");
+    } catch (err) {
+      toast(err.message, true);
+      return false;
+    }
+  }
+  const dialog = document.getElementById("sync-dialog");
+  const content = document.getElementById("sync-content");
+  const box = document.getElementById("sync-progress");
+  const apply = document.getElementById("sync-apply");
+  const cancel = document.getElementById("sync-cancel");
+  const resolutions = {};
+  const massBox = el("input", { type: "checkbox" });
+  const conflictRows = plan.conflicts.map((c) => {
+    const pick = el("select", {}, el("option", { value: "card" }, "Keep card version"), el("option", { value: "clone" }, "Keep clone version"));
+    pick.value = c.default;
+    resolutions[c.path] = c.default;
+    pick.addEventListener("change", () => { resolutions[c.path] = pick.value; });
+    const side = (s) => (s ? new Date(s.mtime * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "medium" }) : "deleted");
+    return el("tr", {}, el("td", {}, c.path), el("td", { class: "muted" }, `card ${side(c.card)}, clone ${side(c.clone)}`), el("td", {}, pick));
+  });
+  fill(content,
+    plan.first ? el("p", {}, "First sync: blackbook copies the whole card into the clone, factory patches included (several GB). This takes a while, keep the card connected.") : null,
+    plan.changes ? null : el("p", {}, "Card and clone are the same."),
+    syncList("Copy to the clone", plan.to_clone, plan.to_clone_count),
+    syncList("Copy to the card", plan.to_card, plan.to_card_count),
+    syncList("Delete in the clone", plan.delete_clone, plan.delete_clone_count),
+    syncList("Delete on the card", plan.delete_card, plan.delete_card_count),
+    plan.conflicts.length ? el("h3", {}, `Changed on both sides: ${plan.conflicts.length}`) : null,
+    plan.conflicts.length ? el("p", { class: "muted hint-small" }, "Preselected is the newer version, or the changed one against a deletion.") : null,
+    plan.conflicts.length ? el("table", { class: "sync-conflicts" }, conflictRows) : null,
+    plan.mass_delete ? el("label", { class: "check warn" }, massBox, " Many files would be deleted. Check that the right card is connected, then tick to allow it.") : null,
+    el("p", { class: "muted hint-small" }, "A snapshot of the card is taken before and after the sync."));
+  box.hidden = true;
+  apply.disabled = false;
+  cancel.disabled = false;
+  apply.textContent = plan.changes ? "Sync" : "OK";
+  dialog.showModal();
+  return new Promise((resolve) => {
+    const finish = (value) => { apply.onclick = null; cancel.onclick = null; dialog.onclose = null; if (dialog.open) dialog.close(); resolve(value); };
+    cancel.onclick = () => finish(false);
+    dialog.onclose = () => finish(false);
+    apply.onclick = async () => {
+      if (!plan.changes) { finish(true); return; }
+      if (plan.mass_delete && !massBox.checked) { toast("Tick the box to allow the deletion", true); return; }
+      apply.disabled = true;
+      cancel.disabled = true;
+      apply.textContent = "Syncing ...";
+      state.syncBusy = true;
+      box.hidden = false;
+      showSaveProgress(box, { step: "Comparing", done: 0, total: 0 });
+      const timer = setInterval(async () => {
+        try {
+          const info = await api("GET", "/api/progress");
+          if (info.active) showSaveProgress(box, info);
+        } catch (_) { /* next poll */ }
+      }, 400);
+      try {
+        const result = await api("POST", "/api/sync/run", { resolutions, allow_mass_delete: massBox.checked });
+        applySyncState(result.state);
+        toast(`Synchronized: ${result.state.last_result}`);
+        if (result.failed.length) await showMessage("Some files were not synchronized", result.failed.join("\n"));
+        finish(true);
+      } catch (err) {
+        toast(err.message, true);
+        apply.disabled = false;
+        cancel.disabled = false;
+        apply.textContent = "Sync";
+        box.hidden = true;
+      } finally {
+        clearInterval(timer);
+        state.syncBusy = false;
+        await pollCard();
+      }
+    };
+  });
+}
+
+// At the start blackbook always works on the card; without a card it offers the clone
+async function offerCloneAtStart() {
+  const sync = state.syncState;
+  if (state.physPresent || !sync || !sync.enabled || !sync.exists || sync.source === "clone") return;
+  const ok = await confirmDialog("Card not connected",
+    `Work on the local clone of the card instead? Last sync: ${formatTime(sync.last_sync)}.\n\nChanges stay in the clone until you sync with the card connected.`,
+    "Work on the clone");
+  if (ok) await switchSource("clone");
+}
 
 // Show the running code version and warn when the checkout moved on since the start
 async function showCodeCommit() {
@@ -2673,7 +2906,7 @@ async function showCodeCommit() {
 // Ask once per session to set up the backup while the card is connected and nothing is backed up
 function renderBackupBanner(info) {
   const banner = document.getElementById("backup-banner");
-  const show = state.cardPresent && !info.backup_ready && !info.first_start && !state.backupBannerDismissed && !state.backupBusy;
+  const show = state.physPresent && !info.backup_ready && !info.first_start && !state.backupBannerDismissed && !state.backupBusy;
   banner.hidden = !show;
   const key = show ? `${info.git_available}|${info.suggested_backup}` : "";
   if (!show || banner.dataset.key === key) return;
@@ -2701,7 +2934,7 @@ const FIRST_SNAPSHOT_HINT = "The first snapshot copies the whole card into the b
 function setBackupBusy(busy, label = "Running ...") {
   state.backupBusy = busy;
   const snap = document.getElementById("bk-snapshot");
-  snap.disabled = busy || !state.backupInitialized || !state.cardPresent;
+  snap.disabled = busy || !state.backupInitialized || !state.physPresent;
   snap.textContent = busy ? label : "Snapshot now";
   ["bk-target-save", "bk-target-browse"].forEach((id) => { document.getElementById(id).disabled = busy; });
   document.querySelectorAll("#backup-banner button").forEach((b) => { b.disabled = busy; });
@@ -2795,7 +3028,7 @@ function showWelcome(info) {
     el("h2", {}, "Welcome to blackbook"),
     el("p", {}, el("strong", {}, "This is a very early version. "), "Please try it and tell me what you need: ",
       el("a", { href: "https://github.com/nightanvil/blackbook/issues", target: "_blank", rel: "noopener noreferrer" }, "ideas and feedback"), "."),
-    el("p", {}, "Card: ", state.cardPresent ? el("span", { class: "ok" }, "connected") : "not connected yet, switch the blackbox to microSD mode."),
+    el("p", {}, "Card: ", state.physPresent ? el("span", { class: "ok" }, "connected") : "not connected yet, switch the blackbox to microSD mode."),
   ];
   const actions = [];
   if (info.backup_ready) {
@@ -2942,6 +3175,7 @@ async function start() {
   state.pollTimer = setInterval(pollCard, 4000);
   const fresh = await api("GET", "/api/info");
   if (fresh.first_start) showWelcome(fresh);
+  else await offerCloneAtStart();
   checkForUpdate();
   await loadBrowser();
 }

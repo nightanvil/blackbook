@@ -170,7 +170,7 @@ def test_server_starts_without_card(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
     app = create_app(tmp_path / "absent", [], tmp_path / "copies")
     with TestClient(app) as client:
-        assert client.get("/api/card/status").json() == {"present": False}
+        assert client.get("/api/card/status").json()["present"] is False
         assert client.get("/api/patches").json() == []
         assert client.get("/api/projects").json() == []
 

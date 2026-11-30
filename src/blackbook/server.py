@@ -51,6 +51,7 @@ from .cardpath import (
     split_reference,
     validate_name,
 )
+from .clonesync import CloneSync, SyncError
 from .eject import EjectError, eject
 from .mapping import Zone, assign_key_ranges, automap, note_name
 from .patchindex import FACTORY_TAGS, PatchIndex
@@ -78,6 +79,7 @@ CARD_WRITES = {
     "/api/patch/delete": "deleting a patch",
     "/api/project/delete": "deleting a project",
     "/api/backup/restore": "restoring from the backup",
+    "/api/sync/run": "synchronizing the card and the clone",
 }
 
 
@@ -289,6 +291,20 @@ class ConfigIn(BaseModel):
     text: str
 
 
+class SyncEnabledIn(BaseModel):
+    enabled: bool
+
+
+class SyncSourceIn(BaseModel):
+    source: str
+
+
+class SyncRunIn(BaseModel):
+    # Conflict path -> "card" or "clone"; conflicts without an entry keep the newer file
+    resolutions: dict[str, str] = {}
+    allow_mass_delete: bool = False
+
+
 class TagsIn(BaseModel):
     ref: str
     tags: list[str]
@@ -310,6 +326,10 @@ class SnapshotService:
         self.on_card_found = on_card_found
         self.events: deque[dict] = deque(maxlen=20)
         self._stop = threading.Event()
+        # True while the views write to the clone: the card itself does not change then
+        self.on_clone = False
+        # Called after a card was connected and its snapshot was taken
+        self.on_connect = None
 
     def require(self) -> SnapshotRepo:
         if self.repo is None:
@@ -344,18 +364,20 @@ class SnapshotService:
         else:
             self.event(f"{reason}: no changes since the last snapshot, no snapshot created")
 
-    def before_write(self, what: str) -> None:
+    def before_write(self, what: str, force: bool = False) -> None:
         repo = self.repo
-        if repo is None or not repo.initialized:
+        if repo is None or not repo.initialized or (self.on_clone and not force):
             return
         if repo.config().snapshot_before_write:
             # A failing snapshot blocks the write
             reason = f"Before {what}"
             self.record(reason, repo.snapshot(self.card.root, reason, automatic=True))
 
-    def after_write(self, what: str) -> None:
+    def after_write(self, what: str, force: bool = False) -> None:
         repo = self.repo
         if repo is None or not repo.initialized or not repo.config().snapshot_after_write:
+            return
+        if self.on_clone and not force:
             return
         try:
             reason = f"After {what}"
@@ -382,6 +404,8 @@ class SnapshotService:
                         now = self.card_present()
                 if now and not present:
                     self.auto_snapshot("Card connected", "snapshot_on_connect")
+                    if self.on_connect is not None:
+                        self.on_connect()
                 present = now
             except Exception as exc:  # noqa: BLE001 - the watcher must survive any error
                 self.event(f"Card watcher error: {exc}")
@@ -428,19 +452,38 @@ def create_app(
 ) -> FastAPI:
     started_commit = code_commit()
     started_at = time.time()
+    # The physical card; snapshots, eject and the card watcher always work on it
+    phys = Card(card_root)
+    # The source all views read and write: the card, or the local clone of the card
     card = Card(card_root)
+    source = {"name": "card"}
     sources = Sources(card, libraries, inbox_dir or settings.REPO_DIR / ".blackbook" / "inbox")
     backup = Backup(backup_dir, card.root)
     target = snapshot_target or (Path(settings.get("backup_target")) if settings.get("backup_target") else None)
 
-    def use_card(path: Path) -> None:
-        """Point everything at a card that was found after the start."""
-        card.root = path.resolve()
+    def point_at(root: Path) -> None:
+        card.root = root.resolve()
         sources.roots["card"] = card.root
         backup.card_root = card.root
-        settings.set_value("card_path", str(card.root))
 
-    snapshots = SnapshotService(card, target, use_card if detect_card else None)
+    def use_card(path: Path) -> None:
+        """Point everything at a card that was found after the start."""
+        phys.root = path.resolve()
+        settings.set_value("card_path", str(phys.root))
+        if source["name"] == "card":
+            point_at(phys.root)
+
+    snapshots = SnapshotService(phys, target, use_card if detect_card else None)
+
+    def clone_sync() -> CloneSync | None:
+        repo = snapshots.repo
+        return CloneSync(repo.target) if repo is not None and repo.initialized else None
+
+    def active_present() -> bool:
+        """Whether the current source can be read and written."""
+        if source["name"] == "clone":
+            return card.root.is_dir()
+        return snapshots.card_present()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -593,7 +636,7 @@ def create_app(
         if root not in ("card", "inbox"):
             raise HTTPException(403, "files can only be imported into the card or the inbox")
         if root == "card":
-            if not snapshots.card_present():
+            if not active_present():
                 raise HTTPException(409, "card not connected")
             first = path.strip("/").split("/")[0].casefold()
             if first in ("patches", ""):
@@ -639,20 +682,25 @@ def create_app(
 
     @app.get("/api/card/status")
     def card_status() -> dict:
-        return {"present": snapshots.card_present()}
+        return {
+            "present": snapshots.card_present(),
+            "source": source["name"],
+            "available": active_present(),
+            "sync": sync_state(),
+        }
 
     @app.post("/api/card/eject")
     def card_eject() -> dict:
         if not snapshots.card_present():
             raise HTTPException(409, "no card connected")
         try:
-            eject(card.root)
+            eject(phys.root)
         except EjectError as exc:
             raise HTTPException(409, str(exc)) from exc
         except (OSError, subprocess.SubprocessError) as exc:
             raise HTTPException(500, f"eject failed: {exc}") from exc
         snapshots.event("Card ejected")
-        return {"ejected": str(card.root)}
+        return {"ejected": str(phys.root)}
 
     @app.get("/api/info")
     def info() -> dict:
@@ -790,7 +838,7 @@ def create_app(
         root_id = session.source.partition(":")[0]
         if root_id != "card":
             raise HTTPException(400, "only samples on the card can be written back to the card")
-        if not snapshots.card_present():
+        if not active_present():
             raise HTTPException(409, "card not connected")
         path = sources.resolve(session.source)
         return path, card.relative(path)
@@ -906,7 +954,7 @@ def create_app(
         """Rename a WAV on the card and every reference to it. Without apply only lists what would change."""
         if body.source.partition(":")[0] != "card":
             raise HTTPException(400, "only samples on the card can be renamed here")
-        if not snapshots.card_present():
+        if not active_present():
             raise HTTPException(409, "card not connected")
         path = sources.resolve(body.source)
         if not path.is_file() or path.suffix.lower() != ".wav":
@@ -980,7 +1028,7 @@ def create_app(
     @app.get("/api/samples")
     def samples_index(factory: bool = False) -> list[dict]:
         """Every WAV on the card with the patches and projects that use it."""
-        if not snapshots.card_present():
+        if not active_present():
             raise HTTPException(409, "card not connected")
         return samplelib.sample_index(card.root, factory)
 
@@ -989,7 +1037,7 @@ def create_app(
         """Delete a WAV nobody uses. The file is copied to the local backup folder first."""
         if body.source.partition(":")[0] != "card":
             raise HTTPException(400, "only samples on the card can be deleted")
-        if not snapshots.card_present():
+        if not active_present():
             raise HTTPException(409, "card not connected")
         path = sources.resolve(body.source)
         if not path.is_file() or path.suffix.lower() != ".wav":
@@ -1252,7 +1300,7 @@ def create_app(
         root = body.ref.replace("/", "\\").split("\\")[0]
         if root != "UserPatches":
             raise HTTPException(403, "Factory patches are never deleted.")
-        if not snapshots.card_present():
+        if not active_present():
             raise HTTPException(409, "card not connected")
         try:
             patch_dir = card.patch_dir(body.ref)
@@ -1284,7 +1332,7 @@ def create_app(
     @app.post("/api/project/delete")
     def project_delete(body: DeleteProjectIn) -> dict:
         """Delete a project folder and its autosave copy; with apply false only report what would go."""
-        if not snapshots.card_present():
+        if not active_present():
             raise HTTPException(409, "card not connected")
         if not body.name or "/" in body.name or "\\" in body.name or body.name in (".", ".."):
             raise HTTPException(400, "invalid project name")
@@ -1451,7 +1499,7 @@ def create_app(
     @app.post("/api/project/change-patch")
     def project_change_patch(body: ChangePatchIn) -> dict:
         """Load a patch into a project track, or into an empty slot, as Change Patch on the device."""
-        if not snapshots.card_present():
+        if not active_present():
             raise HTTPException(409, "card not connected")
         xml_path = project_xml(body.name)
         try:
@@ -1500,7 +1548,7 @@ def create_app(
     def project_save_patch(body: SavePatchIn) -> dict:
         """Save a project track as a user patch, as Save Patch on the device: the track with its sequences,
         every sample copied into the patch folder, a preview.wav. The project is not changed."""
-        if not snapshots.card_present():
+        if not active_present():
             raise HTTPException(409, "card not connected")
         xml_path = project_xml(body.name)
         text = xml_path.read_bytes().decode("utf-8-sig")
@@ -1579,7 +1627,7 @@ def create_app(
     @app.put("/api/project/sequences")
     def project_sequences(body: ProjectChangeIn) -> dict:
         """Write MIDI channels, sequences, pads, mixer values and master effects into a project.xml."""
-        if not snapshots.card_present():
+        if not active_present():
             raise HTTPException(409, "card not connected")
         xml_path = project_xml(body.name)
         raw = xml_path.read_bytes()
@@ -1763,6 +1811,140 @@ def create_app(
         except SnapshotError as exc:
             raise HTTPException(400, str(exc)) from exc
 
+    # ---------- local clone of the card ----------
+
+    # Result of the last automatic sync that could not run on its own
+    sync_notice: dict = {"text": ""}
+    # Longest list of paths per category returned to the browser
+    sync_list_limit = 400
+
+    def sync_state() -> dict:
+        sync = clone_sync()
+        state = {
+            "available": sync is not None,
+            "enabled": bool(settings.get("clone_sync", False)) and sync is not None,
+            "source": source["name"],
+            "notice": sync_notice["text"],
+        }
+        if sync is not None:
+            state |= sync.info()
+        return state
+
+    def require_sync() -> CloneSync:
+        sync = clone_sync()
+        if sync is None:
+            raise HTTPException(409, "set up the backup folder first, the clone is stored there")
+        return sync
+
+    def plan_out(plan) -> dict:
+        summary = plan.summary()
+        out = {"changes": summary["changes"], "mass_delete": summary["mass_delete"], "first": summary["first"]}
+        for key in ("to_clone", "to_card", "delete_clone", "delete_card"):
+            out[key] = summary[key][:sync_list_limit]
+            out[key + "_count"] = len(summary[key])
+        out["conflicts"] = summary["conflicts"]
+        return out
+
+    def run_sync(sync: CloneSync, resolutions: dict[str, str], allow_mass_delete: bool) -> dict:
+        snapshots.repo.require_free()
+        snapshots.before_write("synchronizing with the clone", force=True)
+        try:
+            result = sync.run(phys.root, resolutions, allow_mass_delete, report)
+        except SyncError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        finally:
+            flush_to_disk()
+        snapshots.after_write("synchronizing with the clone", force=True)
+        sync_notice["text"] = ""
+        snapshots.event("Synchronized with the clone: " + sync.info()["last_result"])
+        return result
+
+    def auto_sync() -> None:
+        """Synchronize after the card was connected, unless a decision is needed."""
+        sync = clone_sync()
+        if sync is None or not settings.get("clone_sync", False) or not sync.exists:
+            return
+        if not write_lock.acquire(blocking=False):
+            snapshots.event("Automatic sync skipped: another save is running")
+            return
+        progress.update(active=True, what="synchronizing the card and the clone", step="Comparing", done=0, total=0)
+        try:
+            plan = sync.plan(phys.root)
+            if plan.conflicts or plan.mass_delete:
+                reason = (
+                    f"{len(plan.conflicts)} files changed on the card and in the clone"
+                    if plan.conflicts
+                    else f"{len(plan.delete_card) + len(plan.delete_clone)} files would be deleted"
+                )
+                sync_notice["text"] = f"Sync waits for you: {reason}. Open the sync menu and choose Sync now."
+                snapshots.event(sync_notice["text"])
+                return
+            if plan.changes or plan.mkdir_card or plan.mkdir_clone or plan.rmdir_card or plan.rmdir_clone:
+                run_sync(sync, {}, False)
+        except (HTTPException, SnapshotError, OSError) as exc:
+            detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+            snapshots.event(f"Automatic sync failed: {detail}")
+        finally:
+            progress.update(active=False, step="", done=0, total=0)
+            write_lock.release()
+
+    snapshots.on_connect = auto_sync
+
+    @app.get("/api/sync/status")
+    def sync_status() -> dict:
+        return sync_state()
+
+    @app.put("/api/sync/enabled")
+    def sync_enabled(body: SyncEnabledIn) -> dict:
+        if body.enabled:
+            require_sync()
+        settings.set_value("clone_sync", body.enabled)
+        if not body.enabled and source["name"] == "clone":
+            set_source("card")
+        return sync_state()
+
+    @app.get("/api/sync/plan")
+    def sync_plan() -> dict:
+        sync = require_sync()
+        if not snapshots.card_present():
+            raise HTTPException(409, "card not connected")
+        return plan_out(sync.plan(phys.root))
+
+    @app.post("/api/sync/run")
+    def sync_run(body: SyncRunIn) -> dict:
+        sync = require_sync()
+        if not snapshots.card_present():
+            raise HTTPException(409, "card not connected")
+        if any(side not in ("card", "clone") for side in body.resolutions.values()):
+            raise HTTPException(400, "a conflict is resolved with card or clone")
+        try:
+            result = run_sync(sync, body.resolutions, body.allow_mass_delete)
+        except SnapshotError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return result | {"state": sync_state()}
+
+    def set_source(name: str) -> None:
+        if name == "clone":
+            sync = require_sync()
+            if not sync.exists:
+                raise HTTPException(409, "there is no clone yet: connect the card and synchronize once")
+            point_at(sync.clone)
+        else:
+            point_at(phys.root)
+        source["name"] = name
+        snapshots.on_clone = name == "clone"
+        snapshots.event("Working on the local clone" if name == "clone" else "Working on the card")
+
+    @app.put("/api/sync/source")
+    def sync_source(body: SyncSourceIn) -> dict:
+        if body.source not in ("card", "clone"):
+            raise HTTPException(400, "source is card or clone")
+        if write_lock.locked():
+            raise HTTPException(409, f"Another save is still running ({progress['what']}). Wait until it has finished.")
+        if body.source != source["name"]:
+            set_source(body.source)
+        return sync_state()
+
     @app.get("/api/backup/status")
     def backup_status() -> dict:
         repo = snapshots.repo
@@ -1777,7 +1959,7 @@ def create_app(
         path = Path(body.path).expanduser()
         if not path.is_absolute():
             raise HTTPException(400, "absolute path required")
-        if path.resolve() == card.root or path.resolve().is_relative_to(card.root):
+        if path.resolve() == phys.root or path.resolve().is_relative_to(phys.root):
             raise HTTPException(400, "the backup folder must not be on the card")
         if inside_program(path):
             raise HTTPException(400, PROGRAM_FOLDER_MESSAGE)
@@ -1794,7 +1976,7 @@ def create_app(
         settings.set_value("backup_target", str(repo.target))
         # A new backup folder starts with a complete snapshot of the card
         if snapshots.card_present() and not repo.has_commits():
-            commit = snapshot_call(repo.snapshot, card.root, "Initial snapshot")
+            commit = snapshot_call(repo.snapshot, phys.root, "Initial snapshot")
             snapshots.record("Initial snapshot", commit)
         return repo.status()
 
@@ -1826,7 +2008,7 @@ def create_app(
             "parent": str(base.parent) if base.parent != base else None,
             "dirs": dirs,
             "roots": roots,
-            "is_card": base.resolve() == card.root or base.resolve().is_relative_to(card.root),
+            "is_card": base.resolve() == phys.root or base.resolve().is_relative_to(phys.root),
             "is_program": inside_program(base),
         }
 
@@ -1886,7 +2068,7 @@ def create_app(
         repo = snapshots.require()
         if not snapshots.card_present():
             raise HTTPException(409, "card not connected")
-        commit = snapshot_call(repo.snapshot, card.root, body.message.strip() or "Manual snapshot")
+        commit = snapshot_call(repo.snapshot, phys.root, body.message.strip() or "Manual snapshot")
         return {"commit": asdict(commit) if commit else None}
 
     @app.get("/api/backup/log")
@@ -1927,12 +2109,12 @@ def create_app(
             in_snapshot = True
         except SnapshotError:
             frames_snapshot, in_snapshot = None, False
-        current = card.root / rel
+        current = phys.root / rel
         try:
             frames_now = read_info(current).frames if current.is_file() else None
         except (WavError, OSError):
             frames_now = None
-        refs = find_references(card.root, rel) if snapshots.card_present() else []
+        refs = find_references(phys.root, rel) if snapshots.card_present() else []
         return {
             "is_wav": True,
             "in_snapshot": in_snapshot,
@@ -1946,7 +2128,7 @@ def create_app(
         repo = snapshots.require()
         if not snapshots.card_present():
             raise HTTPException(409, "card not connected")
-        return snapshot_call(repo.restore, card.root, body.commit, body.path)
+        return snapshot_call(repo.restore, phys.root, body.commit, body.path)
 
     @app.get("/api/backup/config")
     def backup_config() -> dict:

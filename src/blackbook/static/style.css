@@ -99,6 +99,30 @@ body { min-width: 860px; }
 #card-state.err { color: var(--err); }
 #card-state.off { color: var(--muted); }
 #eject-btn:disabled { opacity: .35; cursor: default; }
+/* Sync with the local clone: grey off, green on, amber while the views work on the clone */
+.syncwrap { position: relative; }
+#sync-btn.on { color: var(--ok); }
+#sync-btn.clone { color: var(--accent-ink); background: var(--accent); }
+#sync-btn.wait { color: var(--warn); }
+.syncmenu {
+  position: absolute; right: 0; top: calc(100% + 8px); z-index: 50; width: 300px; padding: 12px 14px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow);
+  display: flex; flex-direction: column; gap: 10px; font-size: 13px;
+}
+.syncmenu h3 { margin: 0; font-size: 13px; }
+.syncmenu label.check { display: flex; gap: 8px; align-items: center; cursor: pointer; }
+.syncmenu .srcsw { display: inline-flex; background: var(--panel-2); border-radius: var(--radius); padding: 2px; }
+.syncmenu .srcsw button { background: none; border: none; color: var(--muted); padding: 4px 14px; border-radius: 5px; }
+.syncmenu .srcsw button[aria-pressed="true"] { background: var(--panel); color: var(--text); }
+.syncmenu .srcsw button:disabled { opacity: .4; cursor: default; }
+.syncmenu .row button { white-space: nowrap; }
+.syncmenu .row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.syncmenu .path { word-break: break-all; }
+.syncmenu .notice { color: var(--warn); }
+.sync-list summary { cursor: pointer; padding: 3px 0; }
+.sync-list ul { margin: 4px 0 8px; padding-left: 18px; max-height: 180px; overflow: auto; font-size: 12px; }
+.sync-conflicts { width: 100%; border-collapse: collapse; font-size: 12px; margin: 6px 0 10px; }
+.sync-conflicts td { padding: 3px 6px; border-bottom: 1px solid var(--line); vertical-align: middle; }
 #eject-btn:disabled:hover { background: none; color: var(--muted); }
 .iconbtn { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 32px; padding: 0; background: transparent; border: none; color: var(--muted); border-radius: var(--radius); }
 .iconbtn:hover { color: var(--text); background: var(--panel-2); }
@@ -763,3 +787,4 @@ input[type="number"]:focus { cursor: text; }
 .fx-mixrow .pad-form label.pnum { grid-column: span 1; }
 @media (max-width: 1100px) { .fx-groups { grid-template-columns: minmax(0, 1fr); } }
 .fx-head .grow { flex: 1; }
+.syncmenu p, .syncmenu .hint-small { margin: 0; }
