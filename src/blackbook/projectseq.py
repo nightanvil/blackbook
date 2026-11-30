@@ -1,7 +1,8 @@
 """Tracks, MIDI channels and sequences of a project.xml, read and targeted writes.
 
-Writes touch only the track attributes `midiinchan` and `midioutchan`, the `<params>` of the edited
-`noteseq` cells and their `<sequence>` element. Everything else stays byte-identical. The encoding
+Writes touch only the track attributes `midiinchan`, `midioutchan` and the mixer values, the `<params>`
+of the edited `noteseq` cells and their `<sequence>` element, and the params of the master `fxdelay` and
+`fxblkreverb` cells. Everything else stays byte-identical. The encoding
 is described in docs/card-format.md, section Sequences.
 """
 
@@ -165,6 +166,16 @@ FX_CELLS = {
     "reverb": ("fxblkreverb", ("decay", "predelay", "damping")),
 }
 MIX_KEYS = ("trkgain", "trkpan", "trkmute", "trkfx1send", "trkfx2send")
+# Writable values and their ranges. Master FX: encoding measured on the device (docs/card-format.md).
+# Mixer: trkgain in thousandths of dB like the pad level, range assumed like the pad level (-96 to +12 dB).
+FX_RANGES = {
+    "delay": {
+        "feedback": (0, 1000), "filtenable": (0, 1), "cutoffFx": (0, 1000), "filtquality": (0, 1000),
+        "delaypingpong": (0, 1), "dealybeatsync": (0, 1), "delay": (0, 1000), "delaymustime": (0, 11),
+    },
+    "reverb": {"decay": (0, 1000), "predelay": (0, 1000), "damping": (0, 1000)},
+}
+MIX_RANGES = {"trkgain": (-96000, 12000), "trkpan": (-1000, 1000), "trkfx1send": (0, 1000), "trkfx2send": (0, 1000)}
 
 
 def master_fx(text: str, track: Track) -> dict | None:
@@ -325,9 +336,43 @@ class TrackChange:
     pad_updates: dict[int, tuple[dict, dict]] = field(default_factory=dict)
     # Loop tracks: values of the loop groups by lgindex (cellname, lgmask, quantsizeseq); None leaves them
     groups: list[dict] | None = None
+    # Mixer values of the track (MIX_RANGES); None leaves them
+    mix: dict[str, int] | None = None
 
 
-def apply_changes(text: str, changes: list[TrackChange]) -> str:
+def _checked_values(values: dict, ranges: dict[str, tuple[int, int]], what: str) -> dict[str, int]:
+    result = {}
+    for key, value in values.items():
+        if key not in ranges:
+            raise SequenceError(f"{what}: unknown value {key}")
+        low, high = ranges[key]
+        result[key] = _check(value, low, high, f"{what} {key}")
+    return result
+
+
+def apply_master_fx(text: str, fx: dict) -> str:
+    """Set delay and reverb values in the existing fxdelay and fxblkreverb cells of the mastrack."""
+    master = next((t for t in tracks(text) if t.type == "mastrack"), None)
+    if master is None:
+        raise SequenceError("project without master track")
+    body = text[master.start:master.end]
+    # From the last cell to the first, so earlier offsets stay valid
+    targets = []
+    for name, values in fx.items():
+        if name not in FX_CELLS:
+            raise SequenceError(f"unknown effect {name}")
+        checked = _checked_values(values or {}, FX_RANGES[name], name)
+        cell = next((c for c in cells(body) if c.type == FX_CELLS[name][0]), None)
+        if cell is None or cell.params_start < 0:
+            raise SequenceError(f"the project has no {FX_CELLS[name][0]} cell")
+        targets.append((cell, checked))
+    for cell, checked in sorted(targets, key=lambda t: t[0].params_start, reverse=True):
+        params = body[cell.params_start:cell.params_end]
+        body = body[: cell.params_start] + set_attrs(params, checked) + body[cell.params_end:]
+    return text[: master.start] + body + text[master.end:]
+
+
+def apply_changes(text: str, changes: list[TrackChange], fx: dict | None = None) -> str:
     newline = "\r\n" if "\r\n" in text else "\n"
     by_index = {t.index: t for t in tracks(text)}
     # From the last track to the first, so earlier offsets stay valid
@@ -358,12 +403,16 @@ def apply_changes(text: str, changes: list[TrackChange]) -> str:
             values["midiinchan"] = _check(change.midiinchan, 0, 16, "MIDI in channel")
         if change.midioutchan is not None:
             values["midioutchan"] = _check(change.midioutchan, 0, 16, "MIDI out channel")
+        if change.mix:
+            values.update(_checked_values(change.mix, MIX_RANGES, "mixer"))
         if values:
             p = PARAMS_RE.search(body)
             if p is None:
                 raise SequenceError("track without params")
             body = body[: p.start()] + set_attrs(p.group(), values) + body[p.end():]
         text = text[: track.start] + body + text[track.end:]
+    if fx:
+        text = apply_master_fx(text, fx)
     return text
 
 

@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
+- Build: a Master FX section below the pads with delay, reverb and tempo for listening, as on the FX screens of the device. It is not saved with the patch (master effects belong to a project) and says so; Load from project takes the settings of a project, Reset goes back to the start values.
+- Projects: FX tab with the master delay and reverb of the project and the mixer of each track (level, pan, delay and reverb send). Changes are heard right away, can be undone and are written with Save to card; Load from Build copies the Build settings into the project.
 - Delay and reverb in the browser: pads, loop groups and sequences play through an emulation of the device's master delay and reverb, fed by the pad's Delay and Reverb sends and the track sends of the project mixer. In a project the project's master FX, tempo and track level are used; Build uses typical project settings at 120 BPM. The FX button next to Loop in the top bar switches it on and off. It is an approximation: the device's effect engine is not known, the emulation is modelled on recordings of the device output, and the tooltips of the FX button and the Delay and Reverb controls say so. Filter, overdrive, envelope and LFO are still heard on the device only.
 
 ### Changed
@@ -15,7 +17,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Fixed
 
-- Top bar: with the new FX button the controls ran into the view tabs on windows around 1400 pixels wide. The controls now always keep their width, the app name gives way first, the volume slider and the PID are hidden below 1200 pixels, and below 860 pixels the page scrolls sideways.
+- Top bar: with the new FX button the controls ran into the view tabs on windows around 1400 pixels wide, and below 1050 pixels the view tabs ran into the app name. Controls and view tabs now always keep their width, the app name gives way first, the volume slider and the PID are hidden below 1200 pixels, the GitHub and Ko-fi links below 1050 pixels, and below 860 pixels the page scrolls sideways.
 
 ## [0.4.0] - 2026-11-30
 

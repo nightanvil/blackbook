@@ -95,6 +95,24 @@ def test_edit_and_new_sequence() -> None:
         projectseq.apply_changes(text, [projectseq.TrackChange(0, sequences=[{**seq, "steplen": 16}])])
 
 
+def test_master_fx_and_mixer() -> None:
+    text = PROJECT.lstrip("﻿")
+    change = projectseq.TrackChange(0, mix={"trkgain": -3000, "trkfx1send": 250})
+    new = projectseq.apply_changes(text, [change], {"delay": {"feedback": 450, "delaypingpong": 1}})
+    assert 'trkgain="-3000" trkfx2send="617" trkfx1send="250"/>' in new
+    assert 'feedback="450" filtenable="1" cutoffFx="900" filtquality="1000" delaypingpong="1"' in new
+    data = projectseq.read_project(new)
+    assert data["fx"]["delay"]["feedback"] == 450 and data["tracks"][0]["mix"]["trkfx1send"] == 250
+    # Only the changed attributes differ
+    assert len(new) - len(text) == len(' trkfx1send="250"') and "\n" not in new.replace("\r\n", "")
+    with pytest.raises(projectseq.SequenceError):
+        projectseq.apply_changes(text, [], {"reverb": {"decay": 500}})  # no fxblkreverb cell
+    with pytest.raises(projectseq.SequenceError):
+        projectseq.apply_changes(text, [], {"delay": {"feedback": 1001}})
+    with pytest.raises(projectseq.SequenceError):
+        projectseq.apply_changes(text, [projectseq.TrackChange(0, mix={"trkmute": 1})])
+
+
 def test_project_api(card: Path, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
     project = card / "Projects" / "Beat"
@@ -109,6 +127,11 @@ def test_project_api(card: Path, tmp_path: Path, monkeypatch) -> None:
         seq["events"] = seq["events"][:1]
         result = client.put("/api/project/sequences", json={"name": "Beat", "tracks": [{"index": 0, "sequences": [seq]}]})
         assert result.json() == {"changed": True}
+        result = client.put("/api/project/sequences", json={"name": "Beat", "fx": {"delay": {"delaymustime": 5}}})
+        assert result.json() == {"changed": True}
+        assert client.get("/api/project/detail", params={"name": "Beat"}).json()["fx"]["delay"]["delaymustime"] == 5
+        bad = client.put("/api/project/sequences", json={"name": "Beat", "fx": {"delay": {"delaymustime": 12}}})
+        assert bad.status_code == 400
         assert client.get("/api/project/detail", params={"name": "../Beat"}).status_code in (403, 404)
     raw = (project / "project.xml").read_bytes()
     assert raw.startswith(b"\xef\xbb\xbf") and raw.count(b"<seqevent") == 2

@@ -1527,7 +1527,66 @@ const padPreview = {
 // otherwise the builder, which has no project and plays with the default master FX
 function padFxContext() {
   if (typeof proj !== "undefined" && proj.padsOpen && proj.data) return projectFxContext(currentTrack());
-  return { fx: null, tempo: FX_BUILDER_TEMPO, mix: null };
+  const fx = builderFx();
+  return { fx, tempo: fx.tempo, mix: null };
+}
+
+// ---------- builder: master FX for listening, kept in this browser, never saved with a patch ----------
+
+function builderFx() {
+  if (!state.builderFx) {
+    let stored = null;
+    try { stored = JSON.parse(localStorage.getItem("blackbook-build-fx") || "null"); } catch (_) { /* storage unavailable */ }
+    state.builderFx = {
+      delay: { ...FX_DEFAULTS.delay, ...((stored && stored.delay) || {}) },
+      reverb: { ...FX_DEFAULTS.reverb, ...((stored && stored.reverb) || {}) },
+      tempo: (stored && stored.tempo) || FX_BUILDER_TEMPO,
+    };
+  }
+  return state.builderFx;
+}
+
+function saveBuilderFx() {
+  try { localStorage.setItem("blackbook-build-fx", JSON.stringify(state.builderFx)); } catch (_) { /* storage unavailable */ }
+}
+
+async function loadBuilderFxFrom(name) {
+  let data;
+  try { data = await api("GET", "/api/project/detail?name=" + encodeURIComponent(name)); } catch (err) { toast(err.message, true); return; }
+  const fx = builderFx();
+  if (!data.fx || (!data.fx.delay && !data.fx.reverb)) { toast(`${name} has no delay or reverb settings`, true); return; }
+  if (data.fx.delay) fx.delay = { ...FX_DEFAULTS.delay, ...data.fx.delay };
+  if (data.fx.reverb) fx.reverb = { ...FX_DEFAULTS.reverb, ...data.fx.reverb };
+  fx.tempo = data.tempo || fx.tempo;
+  saveBuilderFx();
+  renderBuilderFx();
+  toast(`Master FX and tempo of ${name} loaded for listening`);
+}
+
+function renderBuilderFx() {
+  const box = document.getElementById("b-masterfx");
+  if (!box) return;
+  box.hidden = !(state.buildType === "oneshot" || state.buildType === "loop");
+  if (box.hidden) return;
+  const fx = builderFx();
+  if (!state.projects) api("GET", "/api/projects").then((list) => { state.projects = list; renderBuilderFx(); }).catch(() => {});
+  const projects = el("select", { title: "Project whose master FX and tempo are loaded" },
+    el("option", { value: "" }, "Project..."), (state.projects || []).map((p) => el("option", { value: p.name }, p.name)));
+  const tempo = el("input", { type: "number", min: 20, max: 300, value: fx.tempo, class: "num", title: "Tempo for delay times with Beat Sync" });
+  Object.assign(tempo.dataset, { default: String(FX_BUILDER_TEMPO), resetKey: "buildfx:tempo" });
+  tempo.addEventListener("change", () => { fx.tempo = Math.max(20, Math.min(300, Number(tempo.value) || FX_BUILDER_TEMPO)); saveBuilderFx(); });
+  fill(box,
+    el("div", { class: "fx-head" },
+      el("h3", {}, "Master FX"), el("span", { class: "badge", title: FX_APPROX_NOTE }, "preview only"),
+      el("span", { class: "grow" }),
+      el("label", { class: "inline" }, "BPM ", tempo),
+      projects,
+      el("button", { class: "small", title: "Take the delay, reverb and tempo of the chosen project (one way); the project is not changed",
+        onclick: () => { if (projects.value) loadBuilderFxFrom(projects.value); } }, "Load from project"),
+      el("button", { class: "small", title: "Back to the settings found in projects saved by the device, 120 BPM",
+        onclick: () => { state.builderFx = { delay: { ...FX_DEFAULTS.delay }, reverb: { ...FX_DEFAULTS.reverb }, tempo: FX_BUILDER_TEMPO }; saveBuilderFx(); renderBuilderFx(); } }, "Reset")),
+    el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, "Delay and reverb belong to a project, not to a patch. These settings are only for listening here and are not saved with the patch. In a project the project's master FX and mixer apply, so the patch can sound different there. The pads' Delay and Reverb sends feed them. Playback is an approximation built from recordings of the device; hover for details."),
+    fxPanel(fx, () => saveBuilderFx(), () => renderBuilderFx(), "buildfx"));
 }
 
 async function previewPad(pad) {
@@ -2061,6 +2120,7 @@ function selectBuildType(type) {
   if (!(typeof proj !== "undefined" && proj.padsOpen)) document.getElementById("b-oneshot").hidden = !padded;
   document.getElementById("b-multisample").hidden = type !== "multisample";
   document.getElementById("b-loopgroups").hidden = type !== "loop";
+  renderBuilderFx();
   if (padded && padKind() !== before) {
     // The samples stay on their pads; only the sound settings carry over, launch and loop settings start fresh
     const sound = new Set(padParamsList().filter((p) => p.group === "Sound").map((p) => p.key));
@@ -2838,6 +2898,7 @@ async function refreshBackupIfVisible() {
 
 async function start() {
   setupAudioControls();
+  renderBuilderFx();
   const info = await api("GET", "/api/info");
   const [oneshotParams, loopParams] = await Promise.all([api("GET", "/api/padparams?kind=oneshot"), api("GET", "/api/padparams?kind=loop")]);
   state.padParamsByType = { oneshot: oneshotParams, loop: loopParams };

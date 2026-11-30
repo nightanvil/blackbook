@@ -79,7 +79,9 @@ function midiOptions(value) {
 
 // Master FX, playback tempo and mixer values of a project track for fxEngine
 function projectFxContext(track) {
-  return { fx: proj.data ? proj.data.fx : null, tempo: proj.tempo, mix: track ? track.mix : null };
+  const fx = proj.data && proj.data.fx;
+  // A project without FX cells plays with the settings of Build
+  return { fx: fx && (fx.delay || fx.reverb) ? fx : builderFx(), tempo: proj.tempo, mix: track ? track.mix : null };
 }
 
 function currentTrack() { return proj.data ? proj.data.tracks[proj.track] : null; }
@@ -109,11 +111,14 @@ const HISTORY_MAX = 100;
 
 // Pads count only once they differ from the project, so opening the Pads tab is no change
 function projState() {
-  return JSON.stringify(proj.data.tracks.map((t) => ({
-    sequences: t.sequences, midiinchan: t.midiinchan, midioutchan: t.midioutchan, midiChanged: !!t.midiChanged,
-    pads: padsChanged(t) ? t.padState : null,
-    groups: groupsChanged(t) ? t.groupState : undefined,
-  })));
+  return JSON.stringify({
+    fx: proj.data.fx,
+    tracks: proj.data.tracks.map((t) => ({
+      sequences: t.sequences, midiinchan: t.midiinchan, midioutchan: t.midioutchan, midiChanged: !!t.midiChanged, mix: t.mix,
+      pads: padsChanged(t) ? t.padState : null,
+      groups: groupsChanged(t) ? t.groupState : undefined,
+    })),
+  });
 }
 
 // Pad edits come from the builder's pad editor; slider moves are collected into one step
@@ -144,7 +149,9 @@ function historyGo(delta) {
   const pos = proj.histPos + delta;
   if (pos < 0 || pos >= proj.history.length) return;
   proj.histPos = pos;
-  const states = JSON.parse(proj.history[pos]);
+  const saved = JSON.parse(proj.history[pos]);
+  proj.data.fx = saved.fx;
+  const states = saved.tracks;
   proj.data.tracks.forEach((t, i) => {
     const { pads, groups, ...rest } = states[i];
     Object.assign(t, rest);
@@ -164,6 +171,7 @@ function historyGo(delta) {
   renderProjectHead();
   renderTracks();
   if (proj.tab === "seq") renderSequencer();
+  if (proj.tab === "fx") renderProjectBody();
   renderProjectTabs();
   toast(delta < 0 ? "Undo" : "Redo");
 }
@@ -201,7 +209,11 @@ function padsChanged(track) { return !!track.padState && padKey(track.padState, 
 // Loop groups count as changed once they differ from the project; null follows the top row of pads
 function groupsChanged(track) { return track.groupState !== undefined && JSON.stringify(track.groupState) !== JSON.stringify(track.groups); }
 
-function isDirty() { return proj.dirty || (proj.data ? proj.data.tracks.some((t) => padsChanged(t) || groupsChanged(t)) : false); }
+function fxChanged() { return !!proj.data && JSON.stringify(proj.data.fx) !== proj.fxOrig; }
+
+function mixChanged(track) { return JSON.stringify(track.mix) !== track.mixOrig; }
+
+function isDirty() { return proj.dirty || (proj.data ? fxChanged() || proj.data.tracks.some((t) => padsChanged(t) || groupsChanged(t) || mixChanged(t)) : false); }
 
 // Pads as the sequencer plays them: the edited ones while the Pads tab has changes
 function trackPads(track) {
@@ -308,6 +320,7 @@ const PROJECT_TABS = [
   { id: "seq", label: "Sequences" },
   { id: "pads", label: "Pads", padsOnly: true },
   { id: "samples", label: "Samples" },
+  { id: "fx", label: "FX" },
 ];
 
 function renderProjectTabs() {
@@ -322,7 +335,8 @@ function renderProjectTabs() {
   fill(wrap, PROJECT_TABS.filter((t) => !t.padsOnly || padded).map((t) =>
     el("button", { class: proj.tab === t.id ? "active" : "", onclick: () => selectProjectTab(t.id) },
       t.id === "pads" && track.type === "looptrack" ? "Loops" : t.label,
-      t.id === "pads" && track && (padsChanged(track) || groupsChanged(track)) ? el("span", { class: "dot", title: "unsaved changes" }) : null)),
+      t.id === "pads" && track && (padsChanged(track) || groupsChanged(track)) ? el("span", { class: "dot", title: "unsaved changes" }) : null,
+      t.id === "fx" && (fxChanged() || proj.data.tracks.some(mixChanged)) ? el("span", { class: "dot", title: "unsaved changes" }) : null)),
     // Only on the Samples tab: the samples of the selected track or of all tracks
     proj.tab === "samples" && track
       ? [el("span", { class: "grow" }), el("div", { class: "seg samples-scope" },
@@ -343,6 +357,10 @@ function renderProjectBody() {
   renderProjectTabs();
   if (proj.tab === "pads") {
     openPads(body);
+  } else if (proj.tab === "fx") {
+    const box = el("div", { id: "proj-fx" });
+    fill(body, box);
+    renderProjectFx(box);
   } else if (proj.tab === "samples") {
     const box = el("div", {});
     fill(body, box);
@@ -351,6 +369,44 @@ function renderProjectBody() {
     fill(body, el("div", { id: "proj-seq" }));
     renderSequencer();
   }
+}
+
+// ---------- master FX and mixer of the project ----------
+
+function projectFxChanged(final) {
+  if (final) { historyPush(); renderProjectHead(); renderProjectTabs(); }
+}
+
+function renderProjectFx(box) {
+  const fx = proj.data.fx;
+  const hasFx = fx && (fx.delay || fx.reverb);
+  const loadFromBuild = () => {
+    if (!hasFx) return;
+    const source = builderFx();
+    for (const name of ["delay", "reverb"]) if (fx[name]) fx[name] = { ...fx[name], ...source[name] };
+    projectFxChanged(true);
+    renderProjectFx(box);
+    toast("Master FX of Build loaded; Save to card writes them into the project");
+  };
+  const mixRows = proj.data.tracks.map((t) => el("div", { class: "fx-mixrow", style: `--track:${TRACK_COLORS[t.position]}` },
+    el("span", { class: "fx-trackname" }, `${t.position + 1} ${t.name || "Track"}`),
+    el("div", { class: "pad-form" }, MIX_CONTROLS.map((def) => fxControl(def, t.mix, {}, (key, xml, final) => {
+      t.mix[key] = xml;
+      projectFxChanged(final);
+    }, `mix:${proj.name}:${t.index}`)))));
+  fill(box,
+    el("div", { class: "panel fx-panel" },
+      el("div", { class: "fx-head" },
+        el("h3", {}, "Master FX"),
+        el("span", { class: "grow" }),
+        el("button", { class: "small", disabled: !hasFx, title: "Copy the settings of the Master FX section in Build into this project (one way). Save to card writes them.", onclick: loadFromBuild }, "Load from Build")),
+      el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, "Delay and reverb of this project as saved on the card, as on the FX screens of the device. Changes are heard right away and saved with Save to card. Playback here is an approximation built from recordings of the device; hover for details."),
+      hasFx ? fxPanel(fx, projectFxChanged, () => renderProjectFx(box), `fx:${proj.name}`)
+        : el("p", { class: "warn" }, "This project file has no delay or reverb settings. Playback uses the settings of Build; nothing is written.")),
+    el("div", { class: "panel fx-panel" },
+      el("div", { class: "fx-head" }, el("h3", {}, "Mixer")),
+      el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, "Level, pan and the delay and reverb sends of each track, as on the Mixer screen of the device. The pad sends are taken before the track level, the track sends after it. Mute and solo are not shown; playback here ignores mute."),
+      mixRows));
 }
 
 function renderProjectDetail() {
@@ -389,6 +445,8 @@ async function showProject(name) {
   const sameProject = proj.name === name;
   const keepTrack = sameProject ? proj.track : null;
   Object.assign(proj, { name, data, dirty: false, selected: null, euclid: null, human: null, tempo: data.tempo, swing: data.swing });
+  proj.fxOrig = JSON.stringify(data.fx);
+  data.tracks.forEach((t) => { t.mixOrig = JSON.stringify(t.mix); });
   if (!sameProject || !proj.tab) proj.tab = "seq";
   const prefs = projectPrefs(name);
   proj.nudge = Number.isInteger(prefs.nudge) && NUDGE[prefs.nudge] ? prefs.nudge : 0;
@@ -451,7 +509,10 @@ async function deleteProject() {
 async function showProjectReload() {
   proj.dirty = false;
   if (proj.padsOpen) closePads();
-  if (proj.data) proj.data.tracks.forEach((t) => { t.padState = null; t.groupState = undefined; });
+  if (proj.data) {
+    proj.data.fx = JSON.parse(proj.fxOrig);
+    proj.data.tracks.forEach((t) => { t.padState = null; t.groupState = undefined; t.mix = JSON.parse(t.mixOrig); });
+  }
   await showProject(proj.name);
 }
 
@@ -1336,8 +1397,13 @@ async function saveProject() {
     const sequences = t.sequences.filter((s) => s.changed && !(s.isNew && !s.events.length));
     const pads = padsChanged(t);
     const groups = groupsChanged(t);
-    if (!sequences.length && !t.midiChanged && !pads && !groups) return null;
+    const mix = mixChanged(t);
+    if (!sequences.length && !t.midiChanged && !pads && !groups && !mix) return null;
     const change = { index: t.index, sequences };
+    if (mix) {
+      const before = JSON.parse(t.mixOrig);
+      change.mix = Object.fromEntries(MIX_CONTROLS.map((c) => c.key).filter((k) => t.mix[k] !== before[k]).map((k) => [k, t.mix[k]]));
+    }
     if (t.midiChanged) Object.assign(change, { midiinchan: t.midiinchan, midioutchan: t.midioutchan });
     const kind = trackKind(t);
     if (pads) {
@@ -1353,18 +1419,32 @@ async function saveProject() {
     if (groups) change.groups = t.groupState || defaultLoopGroups(t.padState || Object.fromEntries(t.pads.map((p) => [p.slot, p])));
     return change;
   }).filter(Boolean);
-  if (!changes.length) { proj.dirty = false; renderProjectHead(); return; }
+  let fx = null;
+  if (fxChanged()) {
+    const before = JSON.parse(proj.fxOrig) || {};
+    fx = {};
+    for (const name of ["delay", "reverb"]) {
+      const now = proj.data.fx[name];
+      if (!now) continue;
+      const diff = Object.fromEntries(Object.entries(now).filter(([k, v]) => !before[name] || before[name][k] !== v));
+      if (Object.keys(diff).length) fx[name] = diff;
+    }
+  }
+  if (!changes.length && !fx) { proj.dirty = false; renderProjectHead(); return; }
   const lines = [`blackbook writes the changes into Projects/${proj.name}/project.xml. Everything else in the project stays as it is.`];
+  if (fx || changes.some((c) => c.mix)) lines.push("", "Master FX and mixer: only the changed values are written.");
   if (changes.some((c) => c.pads)) lines.push("", "Pads: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patches in Patches are not changed.");
   if (proj.data.autosave) lines.push("", `The autosave copy (${proj.name} - autosave) is not changed. If the device loads the autosave, the changes are not in it.`);
   lines.push("", "If the project is open on the blackbox, load it again there after the card is back in the device. A snapshot is taken before and after, if the backup is set up.");
   if (!(await confirmDialog("Save the project to the card?", lines.join("\n"), "Save"))) return;
   try {
-    await api("PUT", "/api/project/sequences", { name: proj.name, tracks: changes });
+    await api("PUT", "/api/project/sequences", { name: proj.name, tracks: changes, fx });
     toast("Saved to the card");
     proj.dirty = false;
     if (proj.padsOpen) closePads();
-    proj.data.tracks.forEach((t) => { t.padState = null; t.groupState = undefined; });
+    // The saved state is the new reference, so the project reloads from the card
+    proj.fxOrig = JSON.stringify(proj.data.fx);
+    proj.data.tracks.forEach((t) => { t.padState = null; t.groupState = undefined; t.mixOrig = JSON.stringify(t.mix); });
     await showProject(proj.name);
     loadProjects();
   } catch (err) {

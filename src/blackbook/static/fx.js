@@ -239,3 +239,91 @@ const fxEngine = {
     }
   },
 };
+
+// ---------- controls for the master FX and the mixer, shared by Build and the project FX tab ----------
+
+const DELAY_NOTE_NAMES = ["1/64", "1/32", "1/16", "1/8T", "1/16D", "1/8", "1/4T", "1/8D", "1/4", "1/2T", "1/2", "1 bar"];
+
+// Shown in percent as on the device; `info` gives the value behind it where it was measured
+const FX_CONTROLS = {
+  delay: [
+    { key: "dealybeatsync", label: "Beat Sync", kind: "toggle" },
+    { key: "delaymustime", label: "Delay", kind: "choice", options: DELAY_NOTE_NAMES, when: ["dealybeatsync", 1] },
+    { key: "delay", label: "Delay", kind: "number", min: 0, max: 100, scale: 10, step: 0.1, unit: "%", when: ["dealybeatsync", 0],
+      info: (v) => `${Math.round(v * DELAY_SECONDS_PER_UNIT * 1000)} ms` },
+    { key: "feedback", label: "Feedback", kind: "number", min: 0, max: 100, scale: 10, step: 0.1, unit: "%" },
+    { key: "delaypingpong", label: "Ping Pong", kind: "toggle" },
+    { key: "filtenable", label: "Filter", kind: "toggle" },
+    { key: "cutoffFx", label: "Cutoff", kind: "number", min: 0, max: 100, scale: 10, step: 0.1, unit: "%", when: ["filtenable", 1],
+      info: (v) => { const hz = 20 * Math.pow(1020, v / 1000); return hz >= 1000 ? `${(hz / 1000).toFixed(1)} kHz` : `${Math.round(hz)} Hz`; } },
+    { key: "filtquality", label: "Width", kind: "number", min: 0, max: 100, scale: 10, step: 0.1, unit: "%", when: ["filtenable", 1] },
+  ],
+  reverb: [
+    { key: "decay", label: "Decay", kind: "number", min: 0, max: 100, scale: 10, step: 0.1, unit: "%",
+      info: (v) => `about ${fxReverbDecaySeconds(v).toFixed(1)} s` },
+    { key: "predelay", label: "Pre-Delay", kind: "number", min: 0, max: 100, scale: 10, step: 0.1, unit: "%",
+      info: (v) => `${Math.round(v * REVERB_PREDELAY_PER_UNIT * 1000)} ms` },
+    { key: "damping", label: "Damping", kind: "number", min: 0, max: 100, scale: 10, step: 0.1, unit: "%" },
+  ],
+};
+
+const MIX_CONTROLS = [
+  { key: "trkgain", label: "Level", kind: "number", min: -96, max: 12, scale: 1000, step: 0.1, unit: "dB", default: 0 },
+  { key: "trkpan", label: "Pan", kind: "number", min: -100, max: 100, scale: 10, step: 0.1, unit: "% L/R", default: 0 },
+  { key: "trkfx1send", label: "Delay", kind: "number", min: 0, max: 100, scale: 10, step: 0.1, unit: "%", default: 0 },
+  { key: "trkfx2send", label: "Reverb", kind: "number", min: 0, max: 100, scale: 10, step: 0.1, unit: "%", default: 0 },
+];
+
+// One control; values holds XML values, onChange(key, xml, final) is called while dragging and at the end
+function fxControl(def, values, defaults, onChange, resetPrefix) {
+  const value = values[def.key] ?? defaults[def.key] ?? 0;
+  const fallback = defaults[def.key] ?? def.default ?? 0;
+  if (def.kind === "toggle") {
+    return el("label", { class: "check" },
+      el("input", { type: "checkbox", checked: value !== 0, onchange: (ev) => onChange(def.key, ev.target.checked ? 1 : 0, true) }), def.label);
+  }
+  if (def.kind === "choice") {
+    const select = el("select", { onchange: (ev) => onChange(def.key, Number(ev.target.value), true) },
+      def.options.map((name, i) => el("option", { value: i, selected: i === value }, name)));
+    Object.assign(select.dataset, { default: String(fallback), resetKey: `${resetPrefix}:${def.key}` });
+    return el("label", {}, el("span", { class: "plabel" }, def.label), select);
+  }
+  const digits = String(def.step).split(".")[1]?.length || 0;
+  const shown = value / def.scale;
+  const info = def.info ? el("span", { class: "fx-info muted" }, def.info(value)) : null;
+  const number = el("input", { type: "number", min: def.min, max: def.max, step: def.step, value: shown.toFixed(digits) });
+  const slider = el("input", { type: "range", min: def.min, max: def.max, step: def.step, value: shown });
+  const set = (v, from, final) => {
+    const clamped = Math.min(def.max, Math.max(def.min, Number(v)));
+    const xml = Math.round(clamped * def.scale);
+    if (from !== number) number.value = clamped.toFixed(digits);
+    if (from !== slider) slider.value = clamped;
+    if (info) info.textContent = def.info(xml);
+    onChange(def.key, xml, final);
+  };
+  slider.addEventListener("input", () => set(slider.value, slider, false));
+  slider.addEventListener("change", () => set(slider.value, slider, true));
+  number.addEventListener("change", () => set(number.value, number, true));
+  for (const node of [number, slider]) Object.assign(node.dataset, { default: (fallback / def.scale).toFixed(digits), resetKey: `${resetPrefix}:${def.key}` });
+  return el("label", { class: "pnum" },
+    el("span", { class: "plabel" }, def.label, info, el("span", { class: "unit" }, def.unit)),
+    el("span", { class: "prow" }, slider, number));
+}
+
+// Delay and reverb controls for fx = { delay, reverb }. An effect the project file does not hold is left out.
+// onChange(final) is called after fx was changed in place; a toggle or choice redraws via redraw().
+function fxPanel(fx, onChange, redraw, resetPrefix) {
+  const group = (name, title) => {
+    const values = fx[name];
+    if (!values) return null;
+    const controls = FX_CONTROLS[name]
+      .filter((def) => !def.when || (values[def.when[0]] ?? FX_DEFAULTS[name][def.when[0]]) === def.when[1])
+      .map((def) => fxControl(def, values, FX_DEFAULTS[name], (key, xml, final) => {
+        values[key] = xml;
+        onChange(final);
+        if (def.kind !== "number") redraw();
+      }, `${resetPrefix}:${name}`));
+    return el("div", { class: "fx-group" }, el("h4", {}, title), el("div", { class: "pad-form" }, controls));
+  };
+  return el("div", { class: "fx-groups", title: FX_APPROX_NOTE }, group("delay", "Delay"), group("reverb", "Reverb"));
+}
