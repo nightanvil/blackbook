@@ -729,7 +729,8 @@ function seqSettings(seq, editable) {
   const tempoIn = el("input", { type: "number", min: 20, max: 300, value: proj.tempo, class: "num", title: "Tempo for playback here; the project tempo on the device is not changed" });
   Object.assign(tempoIn.dataset, { default: String(proj.data.tempo), resetKey: "seq:tempo" });
   tempoIn.addEventListener("change", () => { proj.tempo = Math.max(20, Math.min(300, Number(tempoIn.value) || 120)); });
-  const playBtn = el("button", { class: "primary small seq-play" + (seqPlayer.playing ? " playing" : ""), disabled: !editable, onclick: () => seqPlayer.toggle() },
+  const playBtn = el("button", { class: "primary small seq-play" + (seqPlayer.playing ? " playing" : ""), disabled: !editable, onclick: () => seqPlayer.toggle(),
+    title: fxEngine.enabled ? `Plays the sequence with the project's delay and reverb (FX button, top bar).\n\n${FX_APPROX_NOTE}` : "Plays the sequence dry; FX is off in the top bar" },
     seqPlayer.playing ? "■ Stop" : "▶ Play");
   const timing = seq ? loopTiming(seq) : null;
   let warn = null;

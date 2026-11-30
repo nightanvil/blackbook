@@ -7,7 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
-- Delay and reverb in the browser: pads, loop groups and sequences play through an emulation of the device's master delay and reverb, fed by the pad's Delay and Reverb sends and the track sends of the project mixer. In a project the project's master FX, tempo and track level are used; Build uses typical project settings at 120 BPM. The FX button next to Loop in the top bar switches it on and off. It is an approximation built from measurements on the device; filter, overdrive, envelope and LFO are still heard on the device only.
+- Delay and reverb in the browser: pads, loop groups and sequences play through an emulation of the device's master delay and reverb, fed by the pad's Delay and Reverb sends and the track sends of the project mixer. In a project the project's master FX, tempo and track level are used; Build uses typical project settings at 120 BPM. The FX button next to Loop in the top bar switches it on and off. It is an approximation: the device's effect engine is not known, the emulation is modelled on recordings of the device output, and the tooltips of the FX button and the Delay and Reverb controls say so. Filter, overdrive, envelope and LFO are still heard on the device only.
 
 ### Changed
 

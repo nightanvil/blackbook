@@ -4,6 +4,9 @@
 // Values follow the measurements in docs/card-format.md, section "Delay, reverb and sends".
 // Marked APPROX where only one measuring point exists or where nothing was measured.
 
+// Tooltip text wherever the emulation is heard or switched
+const FX_APPROX_NOTE = "Delay and reverb here are an approximation. The effect engine of the blackbox 2 is not known; the emulation is modelled on recordings of the device output (delay times, feedback, reverb decay, pre-delay, damping, send levels). Values that were not measured are estimated. The device sounds different in detail.";
+
 // Master FX as found in projects saved by the device; the builder has no project and uses these
 const FX_DEFAULTS = {
   delay: { feedback: 400, filtenable: 0, cutoffFx: 1000, filtquality: 1000, delaypingpong: 1, dealybeatsync: 1, delay: 400, delaymustime: 7 },

@@ -238,8 +238,8 @@ function setupAudioControls() {
   const showFx = () => {
     fxBtn.classList.toggle("on", fxEngine.enabled);
     fxBtn.title = fxEngine.enabled
-      ? "FX on: pads and sequences play with the delay and reverb sends, as on the device (approximation). Click to switch off."
-      : "FX off: pads and sequences play dry. Click to switch on.";
+      ? `FX on: pads and sequences play with the delay and reverb sends. Click to switch off.\n\n${FX_APPROX_NOTE}`
+      : `FX off: pads and sequences play dry. Click to switch on.\n\n${FX_APPROX_NOTE}`;
   };
   fxEngine.enabled = prefs.fx;
   showFx();
@@ -1134,7 +1134,9 @@ function paramControl(pad, param) {
     node.dataset.default = (param.default / param.scale).toFixed(digits);
     node.dataset.resetKey = `pad:${pad.source || ""}:${param.key}`;
   }
-  return el("label", { class: "pnum" + mix, title: mixed ? "The selected pads have different values" : "" },
+  const fxSend = param.key === "fx1send" || param.key === "fx2send";
+  const title = [mixed ? "The selected pads have different values" : "", fxSend ? `Send to the master ${param.key === "fx1send" ? "delay" : "reverb"}. ${FX_APPROX_NOTE}` : ""].filter(Boolean).join("\n\n");
+  return el("label", { class: "pnum" + mix, title },
     el("span", { class: "plabel" }, param.label, el("span", { class: "unit" }, param.unit)), el("span", { class: "prow" }, slider, number));
 }
 
@@ -1739,11 +1741,11 @@ function renderPadEditor() {
     if (tab === "Env/LFO") content.unshift(envLfoGraphics());
     if (tab === "Setup" && isLoop) content.push(beatHelper(pad, slot));
     if (tab === "Sound" && isLoop) {
-      content.push(el("p", { class: "muted hint-small" }, "▶ plays the loop at its own tempo with level, pitch, pan, delay and reverb (FX button, top bar). Time-stretching to the project tempo, filter, resonance and overdrive are heard on the device only."));
+      content.push(el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, "▶ plays the loop at its own tempo with level, pitch, pan, delay and reverb (FX button, top bar; delay and reverb are an approximation from recordings of the device). Time-stretching to the project tempo, filter, resonance and overdrive are heard on the device only."));
     } else if (tab !== "Setup") {
-      content.push(el("p", { class: "muted hint-small" }, tab === "Env/LFO"
+      content.push(el("p", { class: "muted hint-small", title: tab === "Env/LFO" ? "" : FX_APPROX_NOTE }, tab === "Env/LFO"
         ? "The envelope curve is an approximation: times follow the device manual (attack up to about 9 s, decay and release up to about 38 s), the exact curve shape is unknown. Envelope and LFO are heard on the device only."
-        : "▶ plays the pad with level, pitch, pan, reverse, start and length, delay and reverb (FX button, top bar). Filter, resonance and overdrive are heard on the device only."));
+        : "▶ plays the pad with level, pitch, pan, reverse, start and length, delay and reverb (FX button, top bar; delay and reverb are an approximation from recordings of the device). Filter, resonance and overdrive are heard on the device only."));
     }
   }
 
