@@ -513,6 +513,8 @@ details.events input[type=search] { width: 100%; margin: 4px 0 6px; padding: 3px
 .proj-stat b { color: var(--text); font-weight: 600; }
 .proj-stat.err b { color: var(--err); }
 .proj-stat.warn b { color: var(--warn); }
+button.proj-stat { background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; }
+button.proj-stat:hover { text-decoration: underline; }
 
 /* Tracks in the style of the Tracks screen of the device, always dark like its display */
 .bb-screen { background: #000; border: 1px solid #2a2d31; border-radius: 8px; padding: 10px 10px 6px; color: #e6e6e3; }
@@ -544,6 +546,13 @@ details.events input[type=search] { width: 100%; margin: 4px 0 6px; padding: 3px
 .seq-settings input.num, .seq-inspector input.num { width: 64px; }
 .seq-settings input.seq-name { width: 110px; }
 .seq-play { min-width: 76px; }
+/* Transport above the pads of a project track */
+.seq-transport-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin-bottom: 10px; }
+.seq-transport-row label { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.seq-transport-row input.num { width: 64px; }
+.seq-transport-row .seq-tabs { margin: 0; }
+.proj-pads-main .pad { transition: box-shadow .25s, border-color .25s; }
+.proj-pads-main .pad.on { border-color: var(--track, var(--accent)); box-shadow: 0 0 0 1px var(--track, var(--accent)), 0 0 12px var(--track, var(--accent)); transition: none; }
 .seq-grid-wrap { overflow-x: auto; padding-bottom: 4px; }
 .seq-grid { display: grid; grid-auto-rows: 22px; gap: 2px; position: relative; width: max-content; }
 .seq-num { font-size: 11px; color: var(--muted); padding-left: 2px; align-self: end; }
@@ -674,6 +683,9 @@ input[type="number"]:focus { cursor: text; }
 .ae-rename { margin-left: 10px; vertical-align: middle; }
 /* Sample lists: actions on the right edge, aligned in every row */
 .samples-table { width: 100%; }
+.samples-table tr.missing td { color: var(--err); background: color-mix(in srgb, var(--err) 10%, transparent); }
+.samples-table tr.missing .track-bubble { opacity: .6; }
+.missing-tag { margin-left: 8px; padding: 0 6px; border: 1px solid var(--err); border-radius: 8px; font-size: 11px; font-weight: 600; text-transform: uppercase; }
 .samples-table td.sample-actions { text-align: right; width: 1%; }
 /* Project samples: this track or all tracks, a colored bubble names the track */
 .samples-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }

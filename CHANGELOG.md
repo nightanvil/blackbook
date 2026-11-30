@@ -11,8 +11,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Projects: FX tab with the master delay and reverb of the project and the mixer of each track (level, pan, delay and reverb send). Changes are heard right away, can be undone and are written with Save to card; Load from Build copies the Build settings into the project.
 - Delay and reverb in the browser: pads, loop groups and sequences play through an emulation of the device's master delay and reverb, fed by the pad's Delay and Reverb sends and the track sends of the project mixer. In a project the project's master FX, tempo and track level are used; Build uses typical project settings at 120 BPM. The FX button next to Loop in the top bar switches it on and off. It is an approximation: the device's effect engine is not known, the emulation is modelled on recordings of the device output, and the tooltips of the FX button and the Delay and Reverb controls say so. Filter, overdrive, envelope and LFO are still heard on the device only.
 
+- Projects: the Pads tab of a one-shot track has a transport above the pads (Play and Stop, also Space, tempo, metronome, sequence slots), and each pad lights up in the track color when it sounds, so pad settings can be changed while the sequence plays.
+
 ### Changed
 
+- Projects: missing samples in the Samples tab are listed first and in red with a "missing" tag. With one track shown, a hint names missing samples of other tracks and switches to all tracks; "missing" in the project head opens the list.
 - Pads are numbered as on the device: pad 1 top left, pad 16 bottom right (before: pad 1 bottom left). This applies to the pad grids, the pad editor, Review, the step sequencer (rows now start with pad 1, top left) and loop groups (group n follows pad n of the top row).
 
 ### Fixed

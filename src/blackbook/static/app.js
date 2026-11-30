@@ -2328,7 +2328,10 @@ async function renderProjectSamples(name, detail) {
   const hasProject = typeof proj !== "undefined" && proj.data && proj.name === name;
   const track = hasProject ? currentTrack() : null;
   const all = !track || !!state.samplesAllTracks;
-  const shown = all ? samples : samples.filter((s) => (s.tracks || []).includes(track.position));
+  // Missing samples come first so they are seen
+  const shown = (all ? samples : samples.filter((s) => (s.tracks || []).includes(track.position)))
+    .sort((a, b) => Number(!!a.source) - Number(!!b.source));
+  const missingElsewhere = all ? 0 : samples.filter((s) => !s.source && !(s.tracks || []).includes(track.position)).length;
   const trackOf = (pos) => (hasProject ? proj.data.tracks.find((t) => t.position === pos) : null);
   const bubble = (pos) => {
     const t = trackOf(pos);
@@ -2341,11 +2344,16 @@ async function renderProjectSamples(name, detail) {
   fill(detail,
     el("div", { class: "label" }, all ? `Samples of ${name} (${shown.length})` : `Samples of track ${track.position + 1}${track.name ? ": " + track.name : ""} (${shown.length})`),
     shown.length ? null : el("p", { class: "muted" }, "This track uses no samples."),
+    missingElsewhere
+      ? el("p", { class: "seq-warn" },
+        `${missingElsewhere} missing sample${missingElsewhere > 1 ? "s are" : " is"} used by other tracks of this project.`,
+        el("button", { class: "small", onclick: () => { state.samplesAllTracks = true; renderProjectBody(); } }, "Show all tracks"))
+      : null,
     el("table", { class: "samples-table" }, el("tbody", {}, shown.map((s) =>
-      el("tr", {},
+      el("tr", { class: s.source ? "" : "missing", title: s.source ? "" : `Not on the card: ${s.filename.replaceAll("\\", "/")}` },
         el("td", {}, el("button", { class: "small playbtn", disabled: !s.source, "data-src": s.source || "", onclick: () => play(s.source) })),
         el("td", { class: "track-bubbles" }, (s.tracks || []).map(bubble)),
-        el("td", {}, s.path || s.filename, s.source ? null : el("span", { class: "err" }, " (missing)")),
+        el("td", {}, s.path || s.filename.replaceAll("\\", "/"), s.source ? null : el("span", { class: "missing-tag" }, "missing")),
         el("td", { class: "muted" }, s.uses > 1 ? `${s.uses} uses` : ""),
         el("td", { class: "sample-actions" }, s.source
           ? [

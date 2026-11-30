@@ -259,12 +259,15 @@ function openPads(container) {
   oneshot.hidden = false;
   const main = el("div", { class: "proj-pads-main" }, oneshot, kind === "loop" ? groupsBox : null);
   main.dataset.type = kind;
+  main.style.setProperty("--track", TRACK_COLORS[track.position] || "var(--accent)");
   fill(container,
+    kind === "oneshot" ? el("div", { id: "proj-transport", class: "seq-transport", style: `--track:${TRACK_COLORS[track.position] || "var(--accent)"};--track-ink:${TRACK_INK[track.position] || "var(--accent-ink)"}` }) : null,
     el("div", { class: "proj-pads" }, browser, main),
     el("p", { class: "muted hint-small" }, kind === "loop"
       ? "These are the loops and loop groups of the track in this project. Drag WAVs from the browser onto a pad, change the sound and setup in the pad editor, put loops together in the groups below. Save to card writes them into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."
       : "These are the pads of the track in this project. Drag WAVs from the browser onto a pad, change the sound in the pad editor. Save to card writes them into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."));
   renderPads();
+  renderTransport();
 }
 
 function closePads() {
@@ -464,7 +467,7 @@ function renderProjectHead() {
   if (!head || !proj.data) return;
   const dirty = isDirty();
   const summary = (state.projects || []).find((p) => p.name === proj.name);
-  const stat = (label, value, cls, title) => el("span", { class: "proj-stat " + (cls || ""), title: title || "" }, el("b", {}, String(value)), " ", label);
+  const stat = (label, value, cls, title, onclick) => el(onclick ? "button" : "span", { class: "proj-stat " + (cls || ""), title: title || "", onclick }, el("b", {}, String(value)), " ", label);
   fill(head,
     el("div", { class: "proj-title" },
       el("h2", {}, proj.name),
@@ -479,7 +482,9 @@ function renderProjectHead() {
     summary ? el("div", { class: "proj-stats" },
       stat("WAVs in folder", summary.wav_files),
       stat("references", summary.references),
-      stat("missing", summary.missing.length, summary.missing.length ? "err" : "muted", summary.missing.join("\n")),
+      stat("missing", summary.missing.length, summary.missing.length ? "err" : "muted",
+        summary.missing.length ? `${summary.missing.map((m) => m.replaceAll("\\", "/")).join("\n")}\n\nClick to list them in the Samples tab` : "",
+        summary.missing.length ? () => { state.samplesAllTracks = true; selectProjectTab("samples"); } : null),
       stat("unused in folder", summary.unused.length, summary.unused.length ? "warn" : "muted", summary.unused.join("\n"))) : null);
   renderProjectTabs();
 }
@@ -734,12 +739,8 @@ function gridSteps(seq) {
   return Math.max(16, Math.ceil(end / 16) * 16);
 }
 
-function renderSequencer() {
-  const wrap = document.getElementById("proj-seq");
-  const track = currentTrack();
-  if (!wrap || !track) { if (wrap) wrap.replaceChildren(); return; }
-  const seq = currentSeq();
-  const tabs = el("div", { class: "seq-tabs" }, [0, 1, 2, 3, 4, 5, 6, 7].map((slot) => {
+function seqTabs(track) {
+  return el("div", { class: "seq-tabs" }, [0, 1, 2, 3, 4, 5, 6, 7].map((slot) => {
     const s = track.sequences.find((x) => x.slot === slot);
     return el("button", {
       class: "small" + (slot === proj.slot ? " active" : "") + (s && s.events.length ? "" : " empty"),
@@ -747,6 +748,44 @@ function renderSequencer() {
       onclick: () => selectSlot(slot),
     }, s && s.name ? s.name : `Seq ${slot + 1}`);
   }));
+}
+
+function playButton(editable) {
+  return el("button", { class: "primary small seq-play" + (seqPlayer.playing ? " playing" : ""), disabled: !editable, onclick: () => seqPlayer.toggle(),
+    title: (fxEngine.enabled ? `Plays the sequence with the project's delay and reverb (FX button, top bar).\n\n${FX_APPROX_NOTE}` : "Plays the sequence dry; FX is off in the top bar") + "\n\nSpace plays and stops." },
+  seqPlayer.playing ? "■ Stop" : "▶ Play");
+}
+
+function tempoInput() {
+  const tempoIn = el("input", { type: "number", min: 20, max: 300, value: proj.tempo, class: "num", title: "Tempo for playback here; the project tempo on the device is not changed" });
+  Object.assign(tempoIn.dataset, { default: String(proj.data.tempo), resetKey: "seq:tempo" });
+  tempoIn.addEventListener("change", () => { proj.tempo = Math.max(20, Math.min(300, Number(tempoIn.value) || 120)); });
+  return el("label", { title: "Tempo for playback here; the project tempo on the device is not changed" }, "BPM ", tempoIn);
+}
+
+// Transport above the pads: play a sequence of the track while the pads are edited
+function renderTransport() {
+  const wrap = document.getElementById("proj-transport");
+  if (!wrap) return;
+  const track = currentTrack();
+  if (!track || track.type !== "samtrack") { wrap.replaceChildren(); return; }
+  const seq = currentSeq();
+  fill(wrap,
+    el("div", { class: "seq-transport-row" },
+      playButton(true),
+      tempoInput(),
+      metroButton(),
+      seqTabs(track),
+      el("span", { class: "muted hint-small" }, seq && seq.events.length ? `${seq.events.length} notes` : "Empty sequence")));
+}
+
+function renderSequencer() {
+  renderTransport();
+  const wrap = document.getElementById("proj-seq");
+  const track = currentTrack();
+  if (!wrap || !track) { if (wrap) wrap.replaceChildren(); return; }
+  const seq = currentSeq();
+  const tabs = seqTabs(track);
   const editable = track.type === "samtrack";
   const settings = seqSettings(seq, editable);
   const body = editable ? stepGrid(track, seq) : el("p", { class: "muted" },
@@ -787,12 +826,7 @@ function seqSettings(seq, editable) {
   snapBox.addEventListener("change", change((t) => { t.snap = snapBox.checked; }));
   const nameIn = el("input", { type: "text", value: s.name, maxlength: 16, disabled: !editable, class: "seq-name" });
   nameIn.addEventListener("change", change((t) => { t.name = nameIn.value.trim() || `Seq ${t.slot + 1}`; }));
-  const tempoIn = el("input", { type: "number", min: 20, max: 300, value: proj.tempo, class: "num", title: "Tempo for playback here; the project tempo on the device is not changed" });
-  Object.assign(tempoIn.dataset, { default: String(proj.data.tempo), resetKey: "seq:tempo" });
-  tempoIn.addEventListener("change", () => { proj.tempo = Math.max(20, Math.min(300, Number(tempoIn.value) || 120)); });
-  const playBtn = el("button", { class: "primary small seq-play" + (seqPlayer.playing ? " playing" : ""), disabled: !editable, onclick: () => seqPlayer.toggle(),
-    title: fxEngine.enabled ? `Plays the sequence with the project's delay and reverb (FX button, top bar).\n\n${FX_APPROX_NOTE}` : "Plays the sequence dry; FX is off in the top bar" },
-    seqPlayer.playing ? "■ Stop" : "▶ Play");
+  const playBtn = playButton(editable);
   const timing = seq ? loopTiming(seq) : null;
   let warn = null;
   if (timing && timing.waitQuarters > 1e-9) {
@@ -809,7 +843,7 @@ function seqSettings(seq, editable) {
     : null;
   return [el("div", { class: "seq-settings" },
     playBtn,
-    el("label", { title: "Tempo for playback here; the project tempo on the device is not changed" }, "BPM ", tempoIn),
+    tempoInput(),
     metroButton(),
     el("label", {}, "Name ", nameIn),
     el("label", {}, "Step Len ", lenSel),
@@ -1120,11 +1154,11 @@ function metroButton() {
   return el("span", { class: "seq-metro-group" }, btn, vol);
 }
 
-// Space plays and stops the sequencer when the Sequences tab is open
+// Space plays and stops the sequencer when the Sequences or the Pads tab is open
 document.addEventListener("keydown", (ev) => {
   if (ev.key !== " " || ev.repeat || document.querySelector("dialog[open]")) return;
   if (["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName)) return;
-  if (!document.getElementById("view-projects").classList.contains("active") || proj.tab !== "seq" || !proj.data) return;
+  if (!document.getElementById("view-projects").classList.contains("active") || !["seq", "pads"].includes(proj.tab) || !proj.data) return;
   const track = currentTrack();
   if (!track || track.type !== "samtrack") return;
   ev.preventDefault();
@@ -1504,10 +1538,14 @@ const seqPlayer = {
     const delay = Math.max(0, (when - audioOut.context().currentTime) * 1000);
     setTimeout(() => {
       const led = document.querySelector(`.seq-led[data-chan="${chan}"]`);
-      if (!led) return;
-      led.classList.add("on");
-      clearTimeout(led.offTimer);
-      led.offTimer = setTimeout(() => led.classList.remove("on"), 90);
+      // In the Pads tab the pad itself lights up
+      const pad = proj.padsOpen ? document.getElementById("pads").children[chan] : null;
+      for (const [node, ms] of [[led, 90], [pad, 120]]) {
+        if (!node) continue;
+        node.classList.add("on");
+        clearTimeout(node.offTimer);
+        node.offTimer = setTimeout(() => node.classList.remove("on"), ms);
+      }
     }, delay);
   },
 
