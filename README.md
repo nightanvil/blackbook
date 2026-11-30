@@ -16,11 +16,11 @@ blackbook is free and stays free. If it helps you, you can buy me a coffee on [K
 
 | Status | What |
 |---|---|
-| In progress | Delay and reverb in the browser preview (pad and track sends, master FX and mixer editable in projects, Master FX section in Build, approximation from measurements): check against the device |
+| In progress | Filter, resonance and overdrive in the browser preview: the curves are measured on the device (`docs/card-format.md`), the emulation in the pad path is next |
 | Next | MIDI CC numbers shown on the controls, piano roll for multisample, slicer and shredder sequences |
 | Then | Slicer, shredder, multisample loop points, audio editor markers and loop points |
 | Later | Build check and firmware test suite (probe files saved by each firmware, shown in this README), external editor (Reaper), project tools (pack, clean, rename), sample organization, card and firmware tools |
-| Done | Local clone of the card with two-way sync, save a project track as a patch, pads light up while a sequence plays, missing samples and deleted patches marked in projects, pads numbered as on the device (pad 1 top left), loop patches with loop groups (also in projects), multi-select of pads, delete patches and projects, log, Samples tab for all WAVs on the card, change the patch of a project track, projects view like the device, step sequencer for one-shot tracks with playback, Euclid and humanize, pads and MIDI channels per track, sample rename with reference update, patch list, tags, one-shot pad editor with all device settings, waveform and audio editor (pads, patches, projects, overwrite with reference update), multisample basics, backup, installer, updates, eject |
+| Done | Delay and reverb in the browser preview (pad and track sends, master FX and mixer editable in projects, Master FX section in Build, approximation from measurements), local clone of the card with two-way sync, save a project track as a patch, pads light up while a sequence plays, missing samples and deleted patches marked in projects, pads numbered as on the device (pad 1 top left), loop patches with loop groups (also in projects), multi-select of pads, delete patches and projects, log, Samples tab for all WAVs on the card, change the patch of a project track, projects view like the device, step sequencer for one-shot tracks with playback, Euclid and humanize, pads and MIDI channels per track, sample rename with reference update, patch list, tags, one-shot pad editor with all device settings, waveform and audio editor (pads, patches, projects, overwrite with reference update), multisample basics, backup, installer, updates, eject |
 
 ## What it does
 
