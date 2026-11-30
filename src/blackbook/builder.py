@@ -158,8 +158,8 @@ class Plan:
 
 
 def pad_number(slot: int) -> int:
-    """Pad number as shown on the device: pad 1 is bottom left (celldisppos 8), pad 9 top left (celldisppos 0)."""
-    return slot - 7 if slot >= 8 else slot + 9
+    """Pad number as shown on the device: pad 1 is top left (celldisppos 0), pad 16 bottom right (celldisppos 15)."""
+    return slot + 1
 
 
 def milli(value: float) -> int:

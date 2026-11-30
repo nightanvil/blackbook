@@ -351,5 +351,11 @@ def test_load_shortens_window_of_shorter_file(card: Path, tmp_path: Path, monkey
         data = client.get("/api/patch/load", params={"ref": "UserPatches\\OneShots\\Kit"}).json()
         pad = next(p for p in data["pads"] if p["slot"] == 0)
         assert (pad["start"], pad["length"], pad["frames"]) == (0, 300, 300)
-        # Slots 0 and 2 hold BD.wav, shown on the device as pads 9 and 11
-        assert data["adjusted"] == ["pad 9", "pad 11"]
+        # Slots 0 and 2 hold BD.wav, shown on the device as pads 1 and 3
+        assert data["adjusted"] == ["pad 1", "pad 3"]
+
+
+def test_pad_number_follows_the_device() -> None:
+    # Pad 1 is top left (celldisppos 0), pad 16 bottom right (celldisppos 15)
+    assert [builder.pad_number(s) for s in (0, 7, 8, 15)] == [1, 8, 9, 16]
+    assert patchedit._pad_label(8) == "pad 9"

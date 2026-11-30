@@ -83,7 +83,7 @@ def test_loop_group_checks(card: Path, tmp_path: Path) -> None:
     spec = builder.LoopSpec("L", [], {0: pad}, [builder.LoopGroup("x", 1 << 3)] * 9)
     plan = builder.plan_loop(c, spec)
     assert any("at most 8" in e for e in plan.errors)
-    assert any("empty pads: 12" in w for w in plan.warnings)
+    assert any("empty pads: 4" in w for w in plan.warnings)
 
     bad = builder.LoopSpec("L", [], {0: builder.Pad(pad.source, params={"chokegrp": 1})})
     assert any("unknown parameter chokegrp" in e for e in builder.plan_loop(c, bad).errors)
@@ -233,7 +233,7 @@ def test_describe_changes_names_pads_and_attributes(card: Path, tmp_path: Path) 
     old = (patch / "patch.xml").read_text(encoding="utf-8-sig")
     new = old.replace('gaindb="-3000"', 'gaindb="-6000"').replace('lgindex="0" lgmask="1"', 'lgindex="0" lgmask="3"')
     changes = patchedit.describe_changes(old, new)
-    assert "pad 1: gaindb '-3000' -> '-6000'" in changes
+    assert "pad 9: gaindb '-3000' -> '-6000'" in changes
     assert "loop group 1: lgmask '1' -> '3'" in changes
     assert patchedit.describe_changes(old, old) == []
 

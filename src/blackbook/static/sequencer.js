@@ -67,7 +67,7 @@ function saveProjectPrefs(name, values) {
 }
 
 // Pad slots in the order pad 1 to pad 16
-const PAD_SLOTS = [8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7];
+const PAD_SLOTS = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 
 function midiOptions(value) {
   const options = [el("option", { value: 0 }, "None")];
@@ -151,7 +151,7 @@ function historyGo(delta) {
   if (proj.padsOpen) {
     state.pads = currentTrack().padState || state.pads;
     if (proj.padsOpen.kind === "loop") state.loopGroups = currentTrack().groupState;
-    if (!state.pads[state.selectedPad]) state.selectedPad = PAD_SLOTS.find((x) => state.pads[x]) ?? 8;
+    if (!state.pads[state.selectedPad]) state.selectedPad = PAD_SLOTS.find((x) => state.pads[x]) ?? 0;
     builderRenderPads();
   }
   Object.assign(proj, { selected: null, euclid: null, human: null });
@@ -238,7 +238,7 @@ function openPads(container) {
   if (kind === "loop" && track.groupState === undefined) track.groupState = structuredClone(track.groups);
   state.pads = track.padState;
   if (kind === "loop") state.loopGroups = track.groupState;
-  if (state.selectedPad == null || !state.pads[state.selectedPad]) state.selectedPad = PAD_SLOTS.find((s) => state.pads[s]) ?? 8;
+  if (state.selectedPad == null || !state.pads[state.selectedPad]) state.selectedPad = PAD_SLOTS.find((s) => state.pads[s]) ?? 0;
   oneshot.hidden = false;
   const main = el("div", { class: "proj-pads-main" }, oneshot, kind === "loop" ? groupsBox : null);
   main.dataset.type = kind;

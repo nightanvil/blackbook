@@ -336,9 +336,9 @@ document.addEventListener("keydown", (ev) => {
 
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 function noteName(n) { return NOTE_NAMES[n % 12] + (Math.floor(n / 12) - 1); }
-// Pad 1 is bottom left (celldisppos 8) and counts to the right and upwards; the top row holds pads 9-16
-function padNumber(slot) { return slot >= 8 ? slot - 7 : slot + 9; }
-const PAD_SLOTS_BY_NUMBER = [8, 9, 10, 11, 12, 13, 14, 15, 0, 1, 2, 3, 4, 5, 6, 7];
+// Pad numbers as the device shows them: pad 1 is top left (celldisppos 0), pad 16 bottom right (celldisppos 15)
+function padNumber(slot) { return slot + 1; }
+const PAD_SLOTS_BY_NUMBER = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 function baseName(source) { return source.split("/").pop(); }
 // Readable location of a source id: card files as card paths, inbox and libraries with their root name
 function sourcePath(source) {
@@ -2023,10 +2023,10 @@ function renderLoopGroups() {
       el("div", { class: "label", style: "margin:0" }, "Loop groups"),
       el("span", {},
         auto ? el("span", { class: "muted" }, "following the top row ") : null,
-        el("button", { class: "small", disabled: auto, title: "Group n plays the loop on top-row pad n+8, as the device seeds new groups; groups then follow the top row again",
+        el("button", { class: "small", disabled: auto, title: "Group n plays the loop on pad n of the top row, as the device seeds new groups; groups then follow the top row again",
           onclick: () => { state.loopGroups = null; renderLoopGroups(); } }, "Reset to device default"))),
     el("table", { class: "lg-table" },
-      el("thead", {}, el("tr", {}, el("th", {}, "#"), el("th", {}, "Name"), el("th", {}, "Loops (pads 9-16 top, 1-8 bottom)"), el("th", {}, "Quant"), el("th", {}))),
+      el("thead", {}, el("tr", {}, el("th", {}, "#"), el("th", {}, "Name"), el("th", {}, "Loops (pads 1-8 top, 9-16 bottom)"), el("th", {}, "Quant"), el("th", {}))),
       el("tbody", {}, rows)),
     el("p", { class: "muted hint-small" }, "A loop group is a set of loops that launch together from the Launch screen, like a sequence on other tracks. The longest loop sets the length of the group. Click the small pads to add or remove a loop. Until you change a group, group 1 to 8 play the loops on pads 9 to 16, as on the device."));
 }

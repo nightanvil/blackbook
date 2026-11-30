@@ -117,8 +117,7 @@ def edit_oneshot(
             if not asst_values.get("filename"):
                 continue
             if anchor is None:
-                number = slot - 7 if slot >= 8 else slot + 9
-                errors.append(f"pad {number}: base patch has no sample cells to place it next to")
+                errors.append(f"pad {slot + 1}: base patch has no sample cells to place it next to")
                 continue
             new_cells += new_inst(
                 {k: v for k, v in inst_values.items() if v is not None} | {"celldisppos": slot}, anchor.indent
@@ -222,7 +221,7 @@ PATCH_ATTR_NAMES = {"cellname": "name"}
 
 
 def _pad_label(slot: int) -> str:
-    return f"pad {slot - 7 if slot >= 8 else slot + 9}"
+    return f"pad {slot + 1}"
 
 
 def _line_labels(text: str) -> list[str]:
