@@ -14,6 +14,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Build: New button for an empty builder; each patch type has its own color; a green play sign on the pads that sound, also during a loop group preview.
 - Number fields: the first click marks the whole number, so typing replaces it.
 - Projects: the Loops tab edits the loops and loop groups of a loop track, with the same pad editor as Build.
+- Pads: Ctrl+click and Shift+click select several pads; a change in the pad editor applies to all of them, settings that differ are marked. Beat # can be set from the file names of all selected loop pads at once.
+- Pads: dragging a pad with Ctrl held copies it instead of moving it.
+- Pads: Tab and Shift+Tab in the pad grid or pad editor go to the next or previous pad and keep the same control focused.
+- Delete a user patch (Patches tab) or a project with its autosave copy (Projects). blackbook lists what goes and who still uses it, takes a snapshot before and keeps a copy in the local backup folder. Factory patches are never deleted.
 
 ### Fixed
 

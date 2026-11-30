@@ -26,7 +26,7 @@ blackbook is free and stays free. If it helps you, you can buy me a coffee on [K
 
 - **Patches:** all factory and user patches with type and tag filter. Listen to samples and previews.
 - **Samples:** every WAV on the card with where it is used; clean up recordings: play, edit, rename, delete unused files.
-- **Tags:** tag your own patches, as on the device.
+- **Tags:** tag your own patches, as on the device. Delete your own patches and projects.
 - **Build:** one-shot kits on 16 pads with all pad settings of the device (sound, setup, envelope, LFO, start and length), loop banks on 16 pads with launch, sync, beat count and up to 8 loop groups, and multisample instruments, by drag and drop. Key and velocity ranges are read from the file names, the beat count of a loop from the tempo in its name.
 - **Edit:** change your own patches in place. Sequences, modulation and everything blackbook does not know stay untouched.
 - **Audio editor:** waveform view, trim, fades, gain, normalize and reverse with undo, edges snap to zero crossings so nothing clicks. Open it from a pad, the patch list or a project. Save as a new file, or overwrite the original: every patch and project that uses it is adjusted.

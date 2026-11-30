@@ -411,13 +411,36 @@ function renderProjectHead() {
       el("button", { class: "iconbtn-text", disabled: !proj.history || proj.histPos <= 0, title: "Undo (Ctrl+Z)", onclick: () => historyGo(-1) }, "↶"),
       el("button", { class: "iconbtn-text", disabled: !proj.history || proj.histPos >= proj.history.length - 1, title: "Redo (Ctrl+Shift+Z)", onclick: () => historyGo(1) }, "↷"),
       el("button", { disabled: !dirty, onclick: () => showProjectReload() }, "Discard"),
-      el("button", { class: "primary", disabled: !dirty, onclick: saveProject }, "Save to card")),
+      el("button", { class: "primary", disabled: !dirty, onclick: saveProject }, "Save to card"),
+      el("button", { class: "danger", title: "Delete this project from the card, with its autosave copy", onclick: deleteProject }, "Delete")),
     summary ? el("div", { class: "proj-stats" },
       stat("WAVs in folder", summary.wav_files),
       stat("references", summary.references),
       stat("missing", summary.missing.length, summary.missing.length ? "err" : "muted", summary.missing.join("\n")),
       stat("unused in folder", summary.unused.length, summary.unused.length ? "warn" : "muted", summary.unused.join("\n"))) : null);
   renderProjectTabs();
+}
+
+async function deleteProject() {
+  const name = proj.name;
+  let info;
+  try { info = await api("POST", "/api/project/delete", { name }); } catch (err) { toast(err.message, true); return; }
+  const lines = info.folders.map((f) => `${f.folder}: ${f.files} files, ${f.wavs} WAVs, ${fmtBytes(f.bytes)}`);
+  lines.push("", "The recordings in the folder are deleted with it. A snapshot is taken before, if the backup is set up, and the files are copied to the local backup folder.");
+  if (info.last_loaded) lines.push("", "The blackbox loaded this project last. It starts with an empty project next time.");
+  if (info.used_by.length) lines.push("", "Still used by: " + info.used_by.join(", ") + ". These lose the samples from this folder.");
+  if (isDirty()) lines.push("", "Unsaved changes are lost.");
+  if (!(await confirmDialog(`Delete ${name}?`, lines.join("\n"), "Delete"))) return;
+  try {
+    await api("POST", "/api/project/delete", { name, apply: true });
+  } catch (err) { toast(err.message, true); return; }
+  toast(`Deleted ${name}`);
+  if (proj.padsOpen) closePads();
+  Object.assign(proj, { name: null, data: null, dirty: false });
+  state.selectedProject = null;
+  const detail = document.getElementById("proj-detail");
+  if (detail) detail.replaceChildren(el("p", { class: "muted" }, "Select a project."));
+  await loadProjects();
 }
 
 async function showProjectReload() {

@@ -46,7 +46,7 @@ from .cardpath import INVALID_NAME_CHARS, join_reference, resolve_sample_referen
 from .eject import EjectError, eject
 from .mapping import Zone, assign_key_ranges, automap, note_name
 from .patchindex import FACTORY_TAGS
-from .references import find_references
+from .references import find_references, reference_target, xml_files
 from .snapshot import CONFIG_NAME, MIRROR, SnapshotError, SnapshotRepo, default_target, git_executable
 from .wav import WavError, read_audio, read_info
 
@@ -66,6 +66,8 @@ CARD_WRITES = {
     "/api/sample/delete": "deleting a sample",
     "/api/sample/relink": "replacing a sample",
     "/api/patch/tags": "saving tags",
+    "/api/patch/delete": "deleting a patch",
+    "/api/project/delete": "deleting a project",
     "/api/backup/restore": "restoring from the backup",
 }
 
@@ -178,6 +180,18 @@ class RelinkIn(BaseModel):
 
 class SampleIn(BaseModel):
     source: str
+
+
+class DeletePatchIn(BaseModel):
+    ref: str
+    apply: bool = False
+
+
+class DeleteProjectIn(BaseModel):
+    name: str
+    # Also delete "<name> - autosave"
+    autosave: bool = True
+    apply: bool = False
 
 
 class RenameIn(BaseModel):
@@ -1178,6 +1192,110 @@ def create_app(
         else:
             raise HTTPException(400, f"{track_type or 'this'} patches cannot be edited yet")
         return result
+
+    def folder_users(folder_rel: str, skip_prefix: str) -> list[str]:
+        """Patches and projects outside skip_prefix that reference a file in the card folder folder_rel."""
+        prefix = folder_rel.strip("/").casefold() + "/"
+        users = set()
+        for xml_rel, _kind in xml_files(card.root):
+            if xml_rel.casefold().startswith(skip_prefix.casefold() + "/"):
+                continue
+            try:
+                text = (card.root / xml_rel).read_bytes().decode("utf-8-sig", errors="replace")
+            except OSError:
+                continue
+            for filename in re.findall(r'<cell type="samasst">\s*<params[^>]*?filename="([^"]+)"', text):
+                if not filename.endswith("\\") and reference_target(filename, xml_rel).startswith(prefix):
+                    users.add(xml_rel.rsplit("/", 1)[0])
+                    break
+        return sorted(users, key=str.casefold)
+
+    def folder_summary(folder: Path) -> dict:
+        files = [p for p in folder.rglob("*") if p.is_file()]
+        return {
+            "folder": card.relative(folder),
+            "files": len(files),
+            "wavs": sum(1 for p in files if p.suffix.lower() == ".wav" and p.name.lower() != "preview.wav"),
+            "bytes": sum(p.stat().st_size for p in files),
+        }
+
+    def delete_folder(folder: Path) -> None:
+        """Copy every file of a card folder to the local backup folder, then remove the folder."""
+        for path in sorted(p for p in folder.rglob("*") if p.is_file()):
+            backup.save(path)
+        shutil.rmtree(folder)
+
+    @app.post("/api/patch/delete")
+    def patch_delete(body: DeletePatchIn) -> dict:
+        """Delete a user patch folder; with apply false only report what would go."""
+        root = body.ref.replace("/", "\\").split("\\")[0]
+        if root != "UserPatches":
+            raise HTTPException(403, "Factory patches are never deleted.")
+        if not snapshots.card_present():
+            raise HTTPException(409, "card not connected")
+        try:
+            patch_dir = card.patch_dir(body.ref)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        rel = card.relative(patch_dir)
+        summary = folder_summary(patch_dir) | {
+            "used_by": folder_users(rel, rel),
+            "tags": card.load_index("UserPatches").tags_for(body.ref),
+        }
+        if not body.apply:
+            return summary
+        what = f"deleting patch {rel}"
+        snapshots.before_write(what)
+        try:
+            delete_folder(patch_dir)
+            index_path = card.index_path("UserPatches")
+            if summary["tags"]:
+                backup.save(index_path)
+                index = card.load_index("UserPatches")
+                index.set_tags(body.ref, [])
+                index.save()
+        except OSError as exc:
+            raise HTTPException(400, f"deleting failed: {exc}") from exc
+        snapshots.after_write(what)
+        log.info("deleted patch %s (%d files)", rel, summary["files"])
+        return summary | {"deleted": rel}
+
+    @app.post("/api/project/delete")
+    def project_delete(body: DeleteProjectIn) -> dict:
+        """Delete a project folder and its autosave copy; with apply false only report what would go."""
+        if not snapshots.card_present():
+            raise HTTPException(409, "card not connected")
+        if not body.name or "/" in body.name or "\\" in body.name or body.name in (".", ".."):
+            raise HTTPException(400, "invalid project name")
+        folder = card.root / "Projects" / body.name
+        if not (folder / "project.xml").is_file():
+            raise HTTPException(404, f"no project {body.name}")
+        folders = [folder]
+        autosave = card.root / "Projects" / f"{body.name} - autosave"
+        if body.autosave and autosave.is_dir() and not body.name.endswith(" - autosave"):
+            folders.append(autosave)
+        settings_file = card.root / "bb2-stng.mml"
+        try:
+            last = re.search(r'<preset name="([^"]*)"', settings_file.read_text(encoding="utf-8-sig", errors="replace"))
+        except OSError:
+            last = None
+        summary = {
+            "folders": [folder_summary(f) for f in folders],
+            "used_by": sorted({u for f in folders for u in folder_users(card.relative(f), card.relative(f))}),
+            "last_loaded": bool(last and last.group(1).casefold() == body.name.casefold()),
+        }
+        if not body.apply:
+            return summary
+        what = f"deleting project {body.name}"
+        snapshots.before_write(what)
+        try:
+            for f in folders:
+                delete_folder(f)
+        except OSError as exc:
+            raise HTTPException(400, f"deleting failed: {exc}") from exc
+        snapshots.after_write(what)
+        log.info("deleted project %s (%s)", body.name, ", ".join(card.relative(f) for f in folders))
+        return summary | {"deleted": [card.relative(f) for f in folders]}
 
     @app.put("/api/patch/tags")
     def set_tags(body: TagsIn) -> dict:

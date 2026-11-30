@@ -304,3 +304,34 @@ def test_project_loop_track_pads_and_groups(card: Path, tmp_path: Path) -> None:
     assert groups_xml[0] == {"cellname": "Both", "lgindex": "0", "lgmask": "257", "lgcustom": "0", "quantsizeseq": "2"}
     assert len(groups_xml) == 8
     assert 'duckpad="8"' in text
+
+
+def test_delete_patch_and_project(card: Path, tmp_path: Path) -> None:
+    patch = build_loops(card, tmp_path)
+    project = loop_project(card)
+    xml = project / "project.xml"
+    xml.write_text(
+        xml.read_text(encoding="utf-8-sig").replace(".\\RC000001.wav", "UserPatches\\Loops\\Grooves\\Drums_120BPM.wav"),
+        encoding="utf-8",
+    )
+    (card / "Projects" / "Loops - autosave").mkdir()
+    (card / "Projects" / "Loops - autosave" / "project.xml").write_text("<document/>")
+    (card / "bb2-stng.mml").write_text('<settings><preset name="Loops"/></settings>')
+    app = create_app(card, [], tmp_path / "copies", inbox_dir=tmp_path / "inbox")
+    with TestClient(app) as client:
+        assert client.post("/api/patch/delete", json={"ref": "Patches\\OneShots\\Kit A"}).status_code == 403
+        info = client.post("/api/patch/delete", json={"ref": "UserPatches\\Loops\\Grooves"}).json()
+        assert info["wavs"] == 2 and info["used_by"] == ["Projects/Loops"] and info["tags"] == ["Drum"]
+        assert patch.is_dir()
+        client.post("/api/patch/delete", json={"ref": "UserPatches\\Loops\\Grooves", "apply": True}).raise_for_status()
+        assert not patch.exists()
+        assert "Grooves" not in (card / "UserPatches" / "patchindex.xml").read_text(encoding="utf-8-sig")
+
+        info = client.post("/api/project/delete", json={"name": "Loops"}).json()
+        assert [f["folder"] for f in info["folders"]] == ["Projects/Loops", "Projects/Loops - autosave"]
+        assert info["last_loaded"] is True
+        client.post("/api/project/delete", json={"name": "Loops", "apply": True}).raise_for_status()
+        assert not project.exists() and not (card / "Projects" / "Loops - autosave").exists()
+        assert client.post("/api/project/delete", json={"name": "../UserPatches"}).status_code == 400
+    copies = list((tmp_path / "copies").rglob("Drums_120BPM.wav"))
+    assert copies, "deleted files are kept in the local backup folder"

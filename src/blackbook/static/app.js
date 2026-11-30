@@ -498,6 +498,25 @@ function renderLibrary() {
   document.getElementById(id).addEventListener("input", renderLibrary)
 );
 
+async function deletePatch(ref) {
+  let info;
+  try { info = await api("POST", "/api/patch/delete", { ref }); } catch (err) { toast(err.message, true); return; }
+  const lines = [`${info.folder}: ${info.wavs} samples, ${info.files} files, ${fmtBytes(info.bytes)}.`];
+  if (info.tags.length) lines.push("", "Its tags are removed from the patch browser.");
+  if (info.used_by.length) lines.push("", "Still used by: " + info.used_by.join(", ") + ". These lose the samples from this patch; the device shows them as missing.");
+  if (state.baseRef === ref) lines.push("", "The patch is open in Build; Build is emptied.");
+  lines.push("", "A snapshot is taken before, if the backup is set up, and the files are copied to the local backup folder.");
+  if (!(await confirmDialog(`Delete ${ref.split("\\").pop()}?`, lines.join("\n"), "Delete"))) return;
+  try {
+    await api("POST", "/api/patch/delete", { ref, apply: true });
+  } catch (err) { toast(err.message, true); return; }
+  toast(`Deleted ${ref.replaceAll("\\", "/")}`);
+  if (state.baseRef === ref) resetBuilder();
+  state.selectedRef = null;
+  document.getElementById("lib-detail").replaceChildren(el("p", { class: "muted" }, "Select a patch."));
+  await loadLibrary();
+}
+
 async function showPatch(ref) {
   state.selectedRef = ref;
   renderLibrary();
@@ -558,11 +577,16 @@ async function showPatch(ref) {
   );
 
   const editable = summary && ["OneShots", "SampInst", "Loops"].includes(summary.type);
+  const deleteButton = isUser
+    ? el("button", { class: "danger", title: "Delete this patch from the card", onclick: () => deletePatch(ref) }, "Delete")
+    : null;
   const editButtons = editable
     ? el("div", { style: "margin-top:10px;display:flex;gap:8px" },
         isUser ? el("button", { class: "primary", onclick: (ev) => openInBuilder(ev, ref, "edit") }, "Edit in builder") : null,
-        el("button", { onclick: (ev) => openInBuilder(ev, ref, "copy") }, "Use as template"))
-    : el("div", { class: "muted", style: "margin-top:10px" }, "Editing of this patch type is not supported yet.");
+        el("button", { onclick: (ev) => openInBuilder(ev, ref, "copy") }, "Use as template"),
+        deleteButton)
+    : el("div", { style: "margin-top:10px;display:flex;gap:8px;align-items:center" },
+        el("span", { class: "muted" }, "Editing of this patch type is not supported yet."), deleteButton);
 
   fill(detail,
     el("h2", {}, summary ? summary.name : ref),
@@ -889,21 +913,22 @@ function renderPads() {
     ...Array.from({ length: 16 }, (_, slot) => {
       const pad = state.pads[slot];
       const node = el("div", {
-        class: "pad" + (pad ? " filled" : "") + (pad && !pad.source ? " missing" : "") + (state.selectedPad === slot ? " selected" : ""),
-        onclick: () => {
-          state.selectedPad = slot;
-          if (pad) previewPad(pad);
-          renderPads();
-        },
+        class: "pad" + (pad ? " filled" : "") + (pad && !pad.source ? " missing" : "") + (state.selectedPad === slot ? " selected" : "")
+          + (state.padSelection.has(slot) ? " multi" : ""),
+        onclick: (ev) => clickPad(ev, slot),
+        tabindex: "-1",
       }, el("span", { class: "num" }, padNumber(slot)), el("span", { class: "sample" }, pad ? (pad.source ? baseName(pad.source) : pad.filename + " (missing)") : ""));
       if (pad) {
         node.draggable = true;
-        node.title = "Drag onto another pad to move it there; a filled pad swaps places";
+        node.title = "Drag onto another pad to move it there, a filled pad swaps places; with Ctrl the pad is copied. Ctrl+click or Shift+click selects several pads.";
         node.addEventListener("dragstart", (ev) => {
           ev.dataTransfer.setData("application/x-blackbook-pad", String(slot));
-          ev.dataTransfer.effectAllowed = "move";
+          ev.dataTransfer.effectAllowed = "copyMove";
         });
       }
+      node.addEventListener("dragover", (ev) => {
+        if (ev.dataTransfer.types.includes("application/x-blackbook-pad")) ev.dataTransfer.dropEffect = ev.ctrlKey || ev.metaKey ? "copy" : "move";
+      });
       node.addEventListener("drop", (ev) => {
         const from = ev.dataTransfer.getData("application/x-blackbook-pad");
         if (from === "") return;
@@ -913,10 +938,17 @@ function renderPads() {
         const source = Number(from);
         if (source === slot) return;
         const moving = state.pads[source];
-        const target = state.pads[slot];
-        if (target) state.pads[source] = target; else delete state.pads[source];
-        state.pads[slot] = moving;
+        if (ev.ctrlKey || ev.metaKey) {
+          // Ctrl copies the pad with all its settings; a filled target is replaced
+          state.pads[slot] = structuredClone(moving);
+          toast(`Pad ${padNumber(source)} copied to pad ${padNumber(slot)}`);
+        } else {
+          const target = state.pads[slot];
+          if (target) state.pads[source] = target; else delete state.pads[source];
+          state.pads[slot] = moving;
+        }
         state.selectedPad = slot;
+        state.padSelection.clear();
         renderPads();
       });
       makeDropTarget(node, (sources) => {
@@ -953,6 +985,57 @@ function markPadsPlaying() {
   });
 }
 
+// Ctrl+click adds or removes a pad from the selection, Shift+click selects the range in pad number order.
+// Changes in the pad editor then apply to every selected pad.
+function clickPad(ev, slot) {
+  const pad = state.pads[slot];
+  if ((ev.ctrlKey || ev.metaKey) && pad && state.selectedPad != null) {
+    if (slot === state.selectedPad) {
+      const next = [...state.padSelection][0];
+      if (next === undefined) return;
+      state.padSelection.delete(next);
+      state.selectedPad = next;
+    } else if (state.padSelection.has(slot)) {
+      state.padSelection.delete(slot);
+    } else {
+      state.padSelection.add(slot);
+    }
+    renderPads();
+    document.getElementById("pads").children[slot].focus({ preventScroll: true });
+    return;
+  }
+  if (ev.shiftKey && pad && state.selectedPad != null) {
+    const a = PAD_SLOTS_BY_NUMBER.indexOf(state.selectedPad);
+    const b = PAD_SLOTS_BY_NUMBER.indexOf(slot);
+    state.padSelection.clear();
+    PAD_SLOTS_BY_NUMBER.slice(Math.min(a, b), Math.max(a, b) + 1)
+      .filter((s) => s !== state.selectedPad && state.pads[s] && state.pads[s].source)
+      .forEach((s) => state.padSelection.add(s));
+    renderPads();
+    return;
+  }
+  state.selectedPad = slot;
+  state.padSelection.clear();
+  if (pad) previewPad(pad);
+  renderPads();
+  // Focus on the pad, so Tab goes on to the next pad
+  document.getElementById("pads").children[slot].focus({ preventScroll: true });
+}
+
+// The selected pad first, then the other selected pads that have a sample
+function selectedPads() {
+  const primary = state.pads[state.selectedPad];
+  const others = [...state.padSelection].filter((s) => s !== state.selectedPad).map((s) => state.pads[s]).filter((p) => p && p.source);
+  return primary ? [primary, ...others] : others;
+}
+
+// A value set in the pad editor goes to every selected pad
+function setPadParam(pad, key, value) {
+  pad.params[key] = value;
+  if (pad !== state.pads[state.selectedPad]) return;
+  for (const other of selectedPads().slice(1)) other.params = { ...defaultPadParams(), ...(other.params || {}), [key]: value };
+}
+
 // Pad type of the pad grid: the project's Pads tab edits the type of its track, the builder its own type
 function padKind() {
   if (typeof proj !== "undefined" && proj.padsOpen) return proj.padsOpen.kind;
@@ -974,34 +1057,38 @@ function paramControl(pad, param) {
   const rerender = () => renderPadEditor();
   // The hints below the loop Setup tab depend on these values
   const setupHints = param.group === "Setup" && padKind() === "loop";
+  const group = pad === state.pads[state.selectedPad] ? selectedPads() : [pad];
+  const mixed = group.length > 1 && new Set(group.map((p) => (p.params || {})[param.key] ?? param.default)).size > 1;
+  const mix = mixed ? " mixed" : "";
   if (param.kind === "toggle") {
-    return el("label", { class: "check" },
-      el("input", { type: "checkbox", checked: value !== 0, onchange: (ev) => { params[param.key] = ev.target.checked ? 1 : 0; rerender(); } }), label);
+    return el("label", { class: "check" + mix, title: mixed ? "The selected pads have different values" : "" },
+      el("input", { type: "checkbox", checked: value !== 0, "data-param": param.key, onchange: (ev) => { setPadParam(pad, param.key, ev.target.checked ? 1 : 0); rerender(); } }), label);
   }
   if (param.kind === "choice") {
-    return el("label", {}, label,
-      el("select", { onchange: (ev) => { params[param.key] = Number(ev.target.value); refreshPadGraphics(pad); if (setupHints) rerender(); } },
+    return el("label", { class: mix.trim(), title: mixed ? "The selected pads have different values" : "" }, label,
+      el("select", { "data-param": param.key, onchange: (ev) => { setPadParam(pad, param.key, Number(ev.target.value)); refreshPadGraphics(pad); if (setupHints || selectedPads().length > 1) rerender(); } },
         param.options.map((name, i) => el("option", { value: i, selected: i === value }, name))));
   }
   const shown = value / param.scale;
   const digits = String(param.step).split(".")[1]?.length || 0;
-  const number = el("input", { type: "number", min: param.min, max: param.max, step: param.step, value: shown.toFixed(digits) });
+  const number = el("input", { type: "number", min: param.min, max: param.max, step: param.step, value: shown.toFixed(digits), "data-param": param.key });
   const slider = el("input", { type: "range", min: param.min, max: param.max, step: param.step, value: shown });
   const set = (v, from) => {
     const clamped = Math.min(param.max, Math.max(param.min, Number(v)));
-    params[param.key] = Math.round(clamped * param.scale);
+    setPadParam(pad, param.key, Math.round(clamped * param.scale));
     if (from !== number) number.value = clamped.toFixed(digits);
     if (from !== slider) slider.value = clamped;
     refreshPadGraphics(pad);
   };
-  number.addEventListener("change", () => { set(number.value, number); if (setupHints) rerender(); });
+  number.addEventListener("change", () => { set(number.value, number); if (setupHints || selectedPads().length > 1) rerender(); });
   slider.addEventListener("input", () => set(slider.value, slider));
   // Double click resets to the default of a new pad, a second one brings the value back
   for (const node of [number, slider]) {
     node.dataset.default = (param.default / param.scale).toFixed(digits);
     node.dataset.resetKey = `pad:${pad.source || ""}:${param.key}`;
   }
-  return el("label", { class: "pnum" }, el("span", { class: "plabel" }, param.label, el("span", { class: "unit" }, param.unit)), el("span", { class: "prow" }, slider, number));
+  return el("label", { class: "pnum" + mix, title: mixed ? "The selected pads have different values" : "" },
+    el("span", { class: "plabel" }, param.label, el("span", { class: "unit" }, param.unit)), el("span", { class: "prow" }, slider, number));
 }
 
 // ---------- waveform and audio editor ----------
@@ -1539,6 +1626,27 @@ document.addEventListener("keydown", (ev) => {
   else if (key === "v") { ev.preventDefault(); pastePad(slot); }
 });
 
+// Tab and Shift+Tab inside the pad grid or pad editor go to the next or previous pad with a sample, the same
+// control stays focused
+document.addEventListener("keydown", (ev) => {
+  if (ev.key !== "Tab" || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+  const box = document.getElementById("b-oneshot");
+  if (!box || box.hidden || !box.contains(document.activeElement) || document.querySelector("dialog[open]")) return;
+  const filled = PAD_SLOTS_BY_NUMBER.filter((s) => state.pads[s]);
+  if (!filled.length) return;
+  ev.preventDefault();
+  const at = filled.indexOf(state.selectedPad);
+  const next = filled[(at + (ev.shiftKey ? filled.length - 1 : 1)) % filled.length];
+  const focusKey = document.activeElement.dataset ? document.activeElement.dataset.param : null;
+  const focusTag = document.activeElement.tagName;
+  state.selectedPad = next;
+  state.padSelection.clear();
+  renderPads();
+  const target = focusKey && document.querySelector(`#pad-editor ${focusTag.toLowerCase()}[data-param="${focusKey}"]`);
+  if (target) { target.focus(); if (target.select) target.select(); }
+  else { const node = document.getElementById("pads").children[next]; node.tabIndex = -1; node.focus(); }
+});
+
 function renderPadEditor() {
   const panel = document.getElementById("pad-editor");
   const slot = state.selectedPad;
@@ -1582,7 +1690,11 @@ function renderPadEditor() {
 
   fill(panel,
     el("div", { class: "pad-head" },
-      el("span", { class: "pad-title" }, el("strong", {}, `Pad ${padNumber(slot)}: ${baseName(pad.source)}`), el("span", { class: "muted path" }, sourcePath(pad.source))),
+      el("span", { class: "pad-title" },
+        el("strong", {}, `Pad ${padNumber(slot)}: ${baseName(pad.source)}`),
+        selectedPads().length > 1
+          ? el("span", { class: "warn" }, `${selectedPads().length} pads selected (${selectedPads().map((p) => padNumber(Number(Object.keys(state.pads).find((k) => state.pads[k] === p)))).join(", ")}): changes apply to all of them. Click a pad without Ctrl to select one again.`)
+          : el("span", { class: "muted path" }, sourcePath(pad.source))),
       el("span", {},
         el("button", { class: "small", title: isLoop ? "Preview the loop with level, pitch and pan" : "Preview with level, pitch, pan, reverse, start and length", onclick: () => previewPad(pad) }, "▶"), " ",
         el("button", { class: "small", title: "Copy pad with all settings (Ctrl+C)", onclick: () => copyPad(slot) }, "Copy"), " ",
@@ -1709,6 +1821,22 @@ function beatHelper(pad, slot) {
       }
     }
     const parts = [el("div", {}, ...line)];
+    const group = selectedPads();
+    if (group.length > 1 && pad === group[0]) {
+      parts.push(el("div", {}, el("button", { class: "small", title: "Beat # from the tempo in each file name and the length of each file; pads without a tempo in the name stay as they are",
+        onclick: async () => {
+          let set = 0;
+          for (const p of group) {
+            const bpm = bpmFromName(baseName(p.source));
+            const secs = await padDuration(p);
+            if (!bpm || !secs) continue;
+            p.params = { ...defaultPadParams(), ...(p.params || {}), beatcount: Math.min(512, Math.max(1, Math.round((secs * bpm) / 60))) };
+            set += 1;
+          }
+          toast(`Beat # set on ${set} of ${group.length} pads`);
+          renderPads();
+        } }, `Set Beat # from the file names of all ${group.length} selected pads`)));
+    }
     if (beats > 0) parts.push(el("div", { class: "muted" }, `With ${beats} beats the loop's own tempo is ${((beats * 60) / seconds).toFixed(1)} BPM; the device stretches it to the project tempo.`));
     else parts.push(el("div", { class: "muted" }, "Beat # 0 is Auto: the device detects the length itself."));
     const p = pad.params;
@@ -2657,6 +2785,7 @@ async function start() {
   const info = await api("GET", "/api/info");
   const [oneshotParams, loopParams] = await Promise.all([api("GET", "/api/padparams?kind=oneshot"), api("GET", "/api/padparams?kind=loop")]);
   state.padParamsByType = { oneshot: oneshotParams, loop: loopParams };
+  state.padSelection = new Set();
   state.roots = info.roots;
   state.cardPath = info.card;
   await loadLibrary();
