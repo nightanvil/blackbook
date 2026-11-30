@@ -793,7 +793,7 @@ function setupBrowserDrop() {
 
 // ---------- builder: common ----------
 
-document.querySelectorAll(".seg button").forEach((button) => {
+document.querySelectorAll(".builder-head .seg button").forEach((button) => {
   button.addEventListener("click", () => selectBuildType(button.dataset.type));
 });
 
@@ -2037,7 +2037,7 @@ function selectBuildType(type) {
   const before = padKind();
   state.buildType = type;
   document.getElementById("view-build").dataset.type = type;
-  document.querySelectorAll(".seg button").forEach((b) => b.classList.toggle("active", b.dataset.type === type));
+  document.querySelectorAll(".builder-head .seg button").forEach((b) => b.classList.toggle("active", b.dataset.type === type));
   const padded = type === "oneshot" || type === "loop";
   // While the project's Pads tab holds the pad grid, Build gets it back on closing
   if (!(typeof proj !== "undefined" && proj.padsOpen)) document.getElementById("b-oneshot").hidden = !padded;
@@ -2059,7 +2059,7 @@ function renderMode() {
   const chip = document.getElementById("b-chip");
   const name = document.getElementById("b-name");
   name.readOnly = state.mode === "edit";
-  document.querySelectorAll(".seg button").forEach((b) => { b.disabled = state.mode !== "new"; });
+  document.querySelectorAll(".builder-head .seg button").forEach((b) => { b.disabled = state.mode !== "new" || b.classList.contains("soon"); });
   const base = state.baseRef ? state.baseRef.split("\\").pop() : "";
   // Template and acknowledged edit mode show a small chip next to Review & save; the edit notice comes once
   chip.hidden = state.mode === "new" || (state.mode === "edit" && !state.editAcknowledged);

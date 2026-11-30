@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Pads: Tab and Shift+Tab in the pad grid or pad editor go to the next or previous pad and keep the same control focused.
 - Preview switch in the top bar (speaker, next to Loop): on, a click on a sample or pad plays it; off, a click only selects. It replaces the Preview checkbox of the sample browser and now covers the pads too.
 - Build shows the template or the edited patch as a small chip next to Review & save instead of a banner.
+- Build uses one width for all its parts (head, pads, pad editor, loop groups, tags), centered on wide screens; Review & save sits at the right edge. The type switch shows Slicer and Shredder greyed out as planned types.
 - Delete a user patch (Patches tab) or a project with its autosave copy (Projects). blackbook lists what goes and who still uses it, takes a snapshot before and keeps a copy in the local backup folder. Factory patches are never deleted.
 
 ### Fixed

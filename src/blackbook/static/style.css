@@ -234,8 +234,11 @@ td input { width: 60px; padding: 3px 6px; }
 .row[draggable="true"] { cursor: grab; }
 
 .builder { flex: 1; padding: 14px 18px; overflow: auto; display: flex; flex-direction: column; gap: 14px; }
+/* Every block of Build shares one width and sits in the middle: head, pads, pad editor, groups, tags */
+.builder > * { width: 100%; max-width: 1240px; margin-inline: auto; box-sizing: border-box; flex-shrink: 0; }
 .builder-head { display: flex; gap: 10px; align-items: center; }
-.builder-head input { flex: 1; max-width: 340px; }
+.builder-head input { flex: 1; min-width: 160px; }
+.builder-head .seg button.soon { opacity: .45; cursor: not-allowed; }
 .seg { display: flex; }
 .seg button { border-radius: 0; }
 .seg button:first-child { border-radius: var(--radius) 0 0 var(--radius); }
@@ -624,8 +627,7 @@ input[type="number"]:focus { cursor: text; }
 .topinner, main { width: 100%; max-width: var(--page-max); margin-inline: auto; box-sizing: border-box; }
 .app-banner { padding-inline: max(16px, calc((100% - var(--page-max)) / 2 + 16px)); }
 @media (min-width: 1700px) { main { border-inline: 1px solid var(--line); } }
-/* Pads and pad editor only as wide as needed, sound settings in two or three columns below the pads */
-#b-oneshot { max-width: 960px; display: flex; flex-direction: column; gap: 14px; }
+#b-oneshot { display: flex; flex-direction: column; gap: 14px; }
 /* Project detail: one centered column, every block on the same left and right edge */
 #proj-detail > div { max-width: 1240px; margin-inline: auto; }
 .proj-pads .proj-pads-main #b-oneshot { max-width: none; }
