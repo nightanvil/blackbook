@@ -13,6 +13,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 - Pads are numbered as on the device: pad 1 top left, pad 16 bottom right (before: pad 1 bottom left). This applies to the pad grids, the pad editor, Review, the step sequencer (rows now start with pad 1, top left) and loop groups (group n follows pad n of the top row).
 
+### Fixed
+
+- Top bar: with the new FX button the controls ran into the view tabs on windows around 1400 pixels wide. The controls now always keep their width, the app name gives way first, the volume slider and the PID are hidden below 1200 pixels, and below 860 pixels the page scrolls sideways.
+
 ## [0.4.0] - 2026-11-30
 
 ### Added

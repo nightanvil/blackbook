@@ -51,8 +51,11 @@ body {
 .topbar { background: var(--panel); border-bottom: 1px solid var(--line); }
 .topinner {
   padding: 7px 16px;
-  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); align-items: center; gap: 12px;
+  /* Views centered while there is room; the controls never get narrower than their content, the brand gives way */
+  display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(max-content, 1fr); align-items: center; gap: 12px;
 }
+/* Below this width the page scrolls sideways instead of pushing the top bar parts into each other */
+body { min-width: 860px; }
 .brand { font-weight: 600; letter-spacing: .2px; display: flex; align-items: center; gap: 8px; white-space: nowrap; min-width: 0; overflow: hidden; }
 .brand > * { flex: none; }
 .brand .sub { overflow: hidden; text-overflow: ellipsis; flex: 0 1 auto; }
@@ -73,13 +76,14 @@ body {
 .topright > * { flex: none; }
 /* Narrow windows: tighter views, then the volume slider and the PID give way */
 @media (max-width: 1250px) { .topbar nav button { padding: 7px 9px; } .topinner { gap: 8px; } }
-/* Controls keep their full width, the brand gives way instead of overlapping the views */
-@media (max-width: 1400px) { .topinner { grid-template-columns: minmax(0, 1fr) auto auto; } }
-@media (max-width: 1050px) {
+/* The volume slider and the PID give way before the name of the app is cut */
+@media (max-width: 1200px) {
   .audioctl #volume { display: none; }
   #server-pid { display: none; }
+}
+@media (max-width: 1050px) {
   /* Views take the space between brand and controls instead of the exact center */
-  .topinner { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .topinner { grid-template-columns: auto minmax(0, 1fr) max-content; }
   .topbar nav { justify-content: center; }
 }
 @media (max-width: 900px) {
