@@ -140,13 +140,21 @@ class EditOpenIn(BaseModel):
     source: str
 
 
+class LoopGroupIn(BaseModel):
+    name: str = ""
+    mask: int = 0
+    quant: int = 1
+
+
 class TrackChangeIn(BaseModel):
     index: int
     midiinchan: int | None = None
     midioutchan: int | None = None
     sequences: list[dict] = Field(default_factory=list)
-    # None leaves the pads untouched; a list is the complete new pad set of a one-shot track
+    # None leaves the pads untouched; a list is the complete new pad set of a one-shot or loop track
     pads: list[PadIn] | None = None
+    # Loop tracks: the eight loop groups; None leaves them untouched
+    groups: list[LoopGroupIn] | None = None
 
 
 class ChangePatchIn(BaseModel):
@@ -197,12 +205,6 @@ class ZoneIn(BaseModel):
     vel_low: int = 0
     vel_high: int = 127
     vel_root: int = 64
-
-
-class LoopGroupIn(BaseModel):
-    name: str = ""
-    mask: int = 0
-    quant: int = 1
 
 
 class BuildIn(BaseModel):
@@ -1207,7 +1209,7 @@ def create_app(
 
     @app.get("/api/project/detail")
     def project_detail(name: str) -> dict:
-        """Tempo, tracks, MIDI channels, sequences and the pads of one-shot tracks."""
+        """Tempo, tracks, MIDI channels, sequences, and pads and loop groups of one-shot and loop tracks."""
         xml_path = project_xml(name)
         text = xml_path.read_bytes().decode("utf-8-sig")
         if not text.strip():
@@ -1227,14 +1229,16 @@ def create_app(
     def track_pad_updates(
         text: str, index: int, pads: list[PadIn], project_dir: Path, copies: list[tuple[Path, Path]]
     ) -> dict[int, tuple[dict, dict]]:
-        """Pad changes of a one-shot track in a project.
+        """Pad changes of a one-shot or loop track in a project.
 
         Samples on the card are referenced where they are, relative to the card root. Samples from the
         inbox or a library are copied into the project folder and referenced as .\\name, like recordings.
         """
         track = next((tr for tr in projectseq.tracks(text) if tr.index == index), None)
-        if track is None or track.type != "samtrack":
-            raise HTTPException(400, f"track {index} is not a one-shot track")
+        if track is None or track.type not in projectseq.PAD_TRACKS:
+            raise HTTPException(400, f"track {index} is not a one-shot or loop track")
+        kind = projectseq.PAD_TRACKS[track.type][1]
+        is_loop = kind == "loop"
         existing = {p["slot"]: p for p in projectseq.pads_of(text, track)}
         used = {p.name.casefold() for p in project_dir.iterdir()} | {t.name.casefold() for _, t in copies}
         errors: list[str] = []
@@ -1247,21 +1251,27 @@ def create_app(
             if pad.source is None:
                 continue
             label = f"pad {builder.pad_number(pad.slot)}"
-            errors += padparams.validate(pad.params, label)
+            errors += padparams.validate(pad.params, label, kind)
             path = sources.resolve(pad.source)
             info = builder.check_wav(path, label, errors, [])
             if info is None:
                 continue
-            inst = {"loopmodes": pad.loop_mode, **pad.params}
             old = existing.get(pad.slot)
             old_path = resolve_sample_reference(card.root, old["filename"], project_dir) if old else None
-            start = pad.start or 0
-            length = info.frames - start if pad.length is None else pad.length
+            same_file = old_path is not None and old_path.resolve() == path.resolve()
+            if is_loop:
+                # A loop pad plays the whole file, as on the device
+                inst = builder.loop_inst_values(pad.params, same_file)
+                start, length = 0, info.frames
+            else:
+                inst = {"loopmodes": pad.loop_mode, **pad.params}
+                start = pad.start or 0
+                length = info.frames - start if pad.length is None else pad.length
             if start < 0 or length < 1 or start + length > info.frames:
                 errors.append(f"{label}: start {start} and length {length} exceed the {info.frames} frames of the file")
                 continue
-            if old_path is not None and old_path.resolve() == path.resolve():
-                updates[pad.slot] = (inst, {"samstart": start, "samlen": length})
+            if same_file:
+                updates[pad.slot] = (inst, {} if is_loop else {"samstart": start, "samlen": length})
                 continue
             if path.is_relative_to(card.root):
                 reference = join_reference(*path.relative_to(card.root).parts)
@@ -1346,7 +1356,16 @@ def create_app(
         changes = []
         for t in body.tracks:
             pad_updates = track_pad_updates(text, t.index, t.pads, xml_path.parent, copies) if t.pads is not None else {}
-            changes.append(projectseq.TrackChange(t.index, t.midiinchan, t.midioutchan, t.sequences, pad_updates))
+            groups = None
+            if t.groups is not None:
+                loop_groups = [builder.LoopGroup(g.name.strip(), g.mask, g.quant) for g in t.groups]
+                group_errors: list[str] = []
+                every_pad = {slot: builder.Pad(None) for slot in range(16)}
+                builder.check_loop_groups(loop_groups, every_pad, group_errors, [])
+                if group_errors:
+                    raise HTTPException(400, "; ".join(group_errors))
+                groups = [{"cellname": g.name, "lgmask": g.mask, "quantsizeseq": g.quant} for g in loop_groups]
+            changes.append(projectseq.TrackChange(t.index, t.midiinchan, t.midioutchan, t.sequences, pad_updates, groups))
         try:
             new_text = projectseq.apply_changes(text, changes)
         except (projectseq.SequenceError, KeyError, TypeError) as exc:

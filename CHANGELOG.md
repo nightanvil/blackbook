@@ -13,10 +13,12 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Review lists what changes compared with the patch on the card or the template, per pad and setting.
 - Build: New button for an empty builder; each patch type has its own color; a green play sign on the pads that sound, also during a loop group preview.
 - Number fields: the first click marks the whole number, so typing replaces it.
+- Projects: the Loops tab edits the loops and loop groups of a loop track, with the same pad editor as Build.
 
 ### Fixed
 
 - Clicking Write to card again while a save was still running started a second save that could leave the new patch without some of its samples. Writes to the card now run one at a time.
+- Review called the patch's own settings "track"; they are now listed as "patch", the name as "name".
 - Edit in builder and Use as template are locked while the patch loads, a second click no longer loads it twice.
 - Review and save were slow with long loops: preview.wav is now made from the start of each file only, and Review no longer renders it.
 

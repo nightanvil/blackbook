@@ -107,6 +107,7 @@ function projState() {
   return JSON.stringify(proj.data.tracks.map((t) => ({
     sequences: t.sequences, midiinchan: t.midiinchan, midioutchan: t.midioutchan, midiChanged: !!t.midiChanged,
     pads: padsChanged(t) ? t.padState : null,
+    groups: groupsChanged(t) ? t.groupState : undefined,
   })));
 }
 
@@ -140,13 +141,16 @@ function historyGo(delta) {
   proj.histPos = pos;
   const states = JSON.parse(proj.history[pos]);
   proj.data.tracks.forEach((t, i) => {
-    const { pads, ...rest } = states[i];
+    const { pads, groups, ...rest } = states[i];
     Object.assign(t, rest);
     if (pads) t.padState = pads;
     else if (t.padState) t.padState = Object.fromEntries(t.pads.map((p) => [p.slot, structuredClone(p)]));
+    if (groups !== undefined) t.groupState = groups;
+    else if (t.groupState !== undefined) t.groupState = structuredClone(t.groups);
   });
   if (proj.padsOpen) {
     state.pads = currentTrack().padState || state.pads;
+    if (proj.padsOpen.kind === "loop") state.loopGroups = currentTrack().groupState;
     if (!state.pads[state.selectedPad]) state.selectedPad = PAD_SLOTS.find((x) => state.pads[x]) ?? 8;
     builderRenderPads();
   }
@@ -169,22 +173,30 @@ document.addEventListener("keydown", (ev) => {
   historyGo(key === "y" || ev.shiftKey ? 1 : -1);
 });
 
-// ---------- pads of a one-shot track, edited with the pad grid and pad editor of the builder ----------
+// ---------- pads of a one-shot or loop track, edited with the pad grid and pad editor of the builder ----------
 
-function padKey(pads) {
+function trackKind(track) { return track.type === "looptrack" ? "loop" : "oneshot"; }
+
+function hasPads(track) { return !!track && (track.type === "samtrack" || track.type === "looptrack"); }
+
+function padKey(pads, kind) {
+  const defaults = Object.fromEntries((state.padParamsByType[kind] || []).map((p) => [p.key, p.default]));
   return JSON.stringify(Object.entries(pads || {})
     .map(([slot, p]) => {
       // The pad editor fills in defaults for parameters a pad does not have; they are no change
-      const params = { ...defaultPadParams(), ...(p.params || {}) };
+      const params = { ...defaults, ...(p.params || {}) };
       const sorted = Object.fromEntries(Object.keys(params).sort().map((k) => [k, params[k]]));
       return [Number(slot), p.source, p.loop_mode || 0, sorted, p.start ?? null, p.length ?? null];
     })
     .sort((a, b) => a[0] - b[0]));
 }
 
-function padsChanged(track) { return !!track.padState && padKey(track.padState) !== track.padOrig; }
+function padsChanged(track) { return !!track.padState && padKey(track.padState, trackKind(track)) !== track.padOrig; }
 
-function isDirty() { return proj.dirty || (proj.data ? proj.data.tracks.some(padsChanged) : false); }
+// Loop groups count as changed once they differ from the project; null follows the top row of pads
+function groupsChanged(track) { return track.groupState !== undefined && JSON.stringify(track.groupState) !== JSON.stringify(track.groups); }
+
+function isDirty() { return proj.dirty || (proj.data ? proj.data.tracks.some((t) => padsChanged(t) || groupsChanged(t)) : false); }
 
 // Pads as the sequencer plays them: the edited ones while the Pads tab has changes
 function trackPads(track) {
@@ -201,28 +213,40 @@ function trackPads(track) {
 
 function openPads(container) {
   const track = currentTrack();
-  const browser = document.querySelector("#view-build aside.browser");
+  const kind = trackKind(track);
+  // A track of the other type needs the pad grid set up again
+  if (proj.padsOpen && proj.padsOpen.kind !== kind) closePads();
+  const browser = document.querySelector("aside.browser");
   const oneshot = document.getElementById("b-oneshot");
+  const groupsBox = document.getElementById("b-loopgroups");
   if (!proj.padsOpen) {
     // The sample browser is shared with Build; each side keeps its own folder
     const buildBrowse = { root: state.browse.root, path: state.browse.path };
     if (proj.browse) openFolder(proj.browse.root, proj.browse.path).catch(() => {});
     proj.padsOpen = {
       buildBrowse,
-      pads: state.pads, selectedPad: state.selectedPad, oneshotHidden: oneshot.hidden,
+      kind,
+      pads: state.pads, selectedPad: state.selectedPad, oneshotHidden: oneshot.hidden, loopGroups: state.loopGroups,
       browserHome: [browser.parentNode, browser.nextSibling], oneshotHome: [oneshot.parentNode, oneshot.nextSibling],
+      groupsHome: [groupsBox.parentNode, groupsBox.nextSibling], groupsHidden: groupsBox.hidden,
     };
   }
   if (!track.padState) {
     track.padState = Object.fromEntries(track.pads.map((p) => [p.slot, structuredClone(p)]));
-    track.padOrig = padKey(track.padState);
+    track.padOrig = padKey(track.padState, kind);
   }
+  if (kind === "loop" && track.groupState === undefined) track.groupState = structuredClone(track.groups);
   state.pads = track.padState;
+  if (kind === "loop") state.loopGroups = track.groupState;
   if (state.selectedPad == null || !state.pads[state.selectedPad]) state.selectedPad = PAD_SLOTS.find((s) => state.pads[s]) ?? 8;
   oneshot.hidden = false;
+  const main = el("div", { class: "proj-pads-main" }, oneshot, kind === "loop" ? groupsBox : null);
+  main.dataset.type = kind;
   fill(container,
-    el("div", { class: "proj-pads" }, browser, el("div", { class: "proj-pads-main" }, oneshot)),
-    el("p", { class: "muted hint-small" }, "These are the pads of the track in this project. Drag WAVs from the browser onto a pad, change the sound in the pad editor. Save to card writes them into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."));
+    el("div", { class: "proj-pads" }, browser, main),
+    el("p", { class: "muted hint-small" }, kind === "loop"
+      ? "These are the loops and loop groups of the track in this project. Drag WAVs from the browser onto a pad, change the sound and setup in the pad editor, put loops together in the groups below. Save to card writes them into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."
+      : "These are the pads of the track in this project. Drag WAVs from the browser onto a pad, change the sound in the pad editor. Save to card writes them into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."));
   renderPads();
 }
 
@@ -234,6 +258,10 @@ function closePads() {
   home.browserHome[0].insertBefore(browser, home.browserHome[1]);
   home.oneshotHome[0].insertBefore(oneshot, home.oneshotHome[1]);
   oneshot.hidden = home.oneshotHidden;
+  const groupsBox = document.getElementById("b-loopgroups");
+  home.groupsHome[0].insertBefore(groupsBox, home.groupsHome[1]);
+  groupsBox.hidden = home.groupsHidden;
+  state.loopGroups = home.loopGroups;
   proj.browse = { root: state.browse.root, path: state.browse.path };
   if (home.buildBrowse.root !== proj.browse.root || home.buildBrowse.path !== proj.browse.path) {
     openFolder(home.buildBrowse.root, home.buildBrowse.path).catch(() => {});
@@ -250,6 +278,15 @@ renderPads = function renderPadsAndProject(...args) {
   builderRenderPads(...args);
   if (proj.padsOpen) { renderProjectHead(); schedulePadHistory(); }
 };
+const builderRenderLoopGroups = renderLoopGroups;
+renderLoopGroups = function renderLoopGroupsAndProject(...args) {
+  builderRenderLoopGroups(...args);
+  if (proj.padsOpen && proj.padsOpen.kind === "loop") {
+    currentTrack().groupState = state.loopGroups;
+    renderProjectHead();
+    schedulePadHistory();
+  }
+};
 const builderRefreshPadGraphics = refreshPadGraphics;
 refreshPadGraphics = function refreshPadGraphicsAndProject(...args) {
   builderRefreshPadGraphics(...args);
@@ -264,7 +301,7 @@ document.querySelectorAll("nav button").forEach((button) => button.addEventListe
 
 const PROJECT_TABS = [
   { id: "seq", label: "Sequences" },
-  { id: "pads", label: "Pads", oneShotOnly: true },
+  { id: "pads", label: "Pads", padsOnly: true },
   { id: "samples", label: "Samples" },
 ];
 
@@ -272,14 +309,15 @@ function renderProjectTabs() {
   const wrap = document.getElementById("proj-tabs");
   const track = currentTrack();
   if (!wrap) return;
-  const oneShot = track && track.type === "samtrack";
-  if (proj.tab === "pads" && !oneShot) proj.tab = "seq";
+  const padded = hasPads(track);
+  if (proj.tab === "pads" && !padded) proj.tab = "seq";
   wrap.style.setProperty("--track", track ? TRACK_COLORS[track.position] : "var(--accent)");
   const all = !!state.samplesAllTracks;
   const scope = (value) => () => { state.samplesAllTracks = value; renderProjectBody(); };
-  fill(wrap, PROJECT_TABS.filter((t) => !t.oneShotOnly || oneShot).map((t) =>
+  fill(wrap, PROJECT_TABS.filter((t) => !t.padsOnly || padded).map((t) =>
     el("button", { class: proj.tab === t.id ? "active" : "", onclick: () => selectProjectTab(t.id) },
-      t.label, t.id === "pads" && track && padsChanged(track) ? el("span", { class: "dot", title: "unsaved changes" }) : null)),
+      t.id === "pads" && track.type === "looptrack" ? "Loops" : t.label,
+      t.id === "pads" && track && (padsChanged(track) || groupsChanged(track)) ? el("span", { class: "dot", title: "unsaved changes" }) : null)),
     // Only on the Samples tab: the samples of the selected track or of all tracks
     proj.tab === "samples" && track
       ? [el("span", { class: "grow" }), el("div", { class: "seg samples-scope" },
@@ -385,7 +423,7 @@ function renderProjectHead() {
 async function showProjectReload() {
   proj.dirty = false;
   if (proj.padsOpen) closePads();
-  if (proj.data) proj.data.tracks.forEach((t) => { t.padState = null; });
+  if (proj.data) proj.data.tracks.forEach((t) => { t.padState = null; t.groupState = undefined; });
   await showProject(proj.name);
 }
 
@@ -623,7 +661,9 @@ function renderSequencer() {
   const editable = track.type === "samtrack";
   const settings = seqSettings(seq, editable);
   const body = editable ? stepGrid(track, seq) : el("p", { class: "muted" },
-    seq ? `${seq.events.length} notes. Editing sequences of ${TRACK_LABELS[track.type] || track.type} tracks is not supported yet, only one-shot tracks.` : "Empty slot.");
+    track.type === "looptrack"
+      ? "Loop tracks play loop groups instead of note sequences. The loops and loop groups of this track are in the Loops tab."
+      : seq ? `${seq.events.length} notes. Editing sequences of ${TRACK_LABELS[track.type] || track.type} tracks is not supported yet, only one-shot tracks.` : "Empty slot.");
   wrap.style.setProperty("--track", TRACK_COLORS[track.position] || "var(--accent)");
   wrap.style.setProperty("--track-ink", TRACK_INK[track.position] || "var(--accent-ink)");
   fill(wrap,
@@ -1266,15 +1306,22 @@ async function saveProject() {
   const changes = proj.data.tracks.map((t) => {
     const sequences = t.sequences.filter((s) => s.changed && !(s.isNew && !s.events.length));
     const pads = padsChanged(t);
-    if (!sequences.length && !t.midiChanged && !pads) return null;
+    const groups = groupsChanged(t);
+    if (!sequences.length && !t.midiChanged && !pads && !groups) return null;
     const change = { index: t.index, sequences };
     if (t.midiChanged) Object.assign(change, { midiinchan: t.midiinchan, midioutchan: t.midioutchan });
+    const kind = trackKind(t);
     if (pads) {
+      // Only parameters of this track type, a pad pasted from another type may carry more
+      const known = new Set((state.padParamsByType[kind] || []).map((p) => p.key));
       change.pads = Object.entries(t.padState).map(([slot, pad]) => ({
         slot: Number(slot), source: pad.source, loop_mode: pad.loop_mode || 0,
-        params: pad.params || {}, start: pad.start ?? null, length: pad.length ?? null,
+        params: Object.fromEntries(Object.entries(pad.params || {}).filter(([k]) => known.has(k))),
+        start: kind === "loop" ? null : pad.start ?? null, length: kind === "loop" ? null : pad.length ?? null,
       }));
     }
+    // Groups left at the device default follow the top row of the pads as they are now
+    if (groups) change.groups = t.groupState || defaultLoopGroups(t.padState || Object.fromEntries(t.pads.map((p) => [p.slot, p])));
     return change;
   }).filter(Boolean);
   if (!changes.length) { proj.dirty = false; renderProjectHead(); return; }
@@ -1288,7 +1335,7 @@ async function saveProject() {
     toast("Saved to the card");
     proj.dirty = false;
     if (proj.padsOpen) closePads();
-    proj.data.tracks.forEach((t) => { t.padState = null; });
+    proj.data.tracks.forEach((t) => { t.padState = null; t.groupState = undefined; });
     await showProject(proj.name);
     loadProjects();
   } catch (err) {

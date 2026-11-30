@@ -216,7 +216,9 @@ def set_track_params(text: str, values: dict[str, object]) -> str:
 
 
 CELL_TYPE_RE = re.compile(r'<cell type="(\w+)">')
-LABELS = {"track": "track", "noteseq": "sequence", "loopgroup": "loop group", "samasst": "sample"}
+LABELS = {"noteseq": "sequence", "loopgroup": "loop group", "samasst": "sample"}
+# Names of the patch's own settings (the track params of patch.xml) as the user knows them
+PATCH_ATTR_NAMES = {"cellname": "name"}
 
 
 def _pad_label(slot: int) -> str:
@@ -226,7 +228,7 @@ def _pad_label(slot: int) -> str:
 def _line_labels(text: str) -> list[str]:
     """For every line of a patch.xml, the part of the patch it belongs to, as the user sees it."""
     labels = []
-    current = "track"
+    current = "patch"
     cell = None
     for line in text.splitlines():
         m = CELL_TYPE_RE.search(line)
@@ -235,7 +237,7 @@ def _line_labels(text: str) -> list[str]:
         if "<params" in line:
             attrs = parse_attrs(line)
             if cell is None:
-                current = "track"
+                current = "patch"
             elif cell in ("saminst", "loopinst") and "celldisppos" in attrs:
                 current = _pad_label(int(attrs["celldisppos"]))
             elif cell == "loopgroup" and "lgindex" in attrs:
@@ -270,7 +272,8 @@ def describe_changes(old: str, new: str, limit: int = 200) -> list[str]:
                     result.append(f"{label}: {a.strip()[:80]} -> {b.strip()[:80]}")
                     continue
                 for k in keys:
-                    result.append(f"{label}: {k} {before.get(k, '(none)')!r} -> {after.get(k, '(removed)')!r}")
+                    name = PATCH_ATTR_NAMES.get(k, k) if label == "patch" else k
+                    result.append(f"{label}: {name} {before.get(k, '(none)')!r} -> {after.get(k, '(removed)')!r}")
             continue
         for line, label in zip(old_lines[i1:i2], old_labels[i1:i2], strict=True):
             if line.strip():

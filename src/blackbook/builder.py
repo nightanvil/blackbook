@@ -266,6 +266,17 @@ def plan_loop(card: Card, spec: LoopSpec, base: Base | None = None) -> Plan:
     return plan_pads(card, "loop", spec, base)
 
 
+def loop_inst_values(params: dict[str, int], same_file: bool) -> dict:
+    """loopinst values of a pad; cliplength follows Beat #, with Auto the device measures a new file itself."""
+    values: dict = dict(params)
+    beats = values.get("beatcount")
+    if beats:
+        values["cliplength"] = beats * templates.TICKS_PER_BEAT
+    elif beats == 0 and not same_file:
+        values["cliplength"] = None
+    return values
+
+
 def default_loop_groups(pads: dict[int, Pad]) -> list[LoopGroup]:
     """Groups as the device seeds them: group n plays the loop on the top-row pad with celldisppos n."""
     groups = []
@@ -351,14 +362,7 @@ def plan_pads(card: Card, kind: str, spec: OneShotSpec | LoopSpec, base: Base | 
                 "loopmodes": pad.loop_mode,
                 **pad.params,
             }
-        values: dict = dict(pad.params)
-        beats = values.get("beatcount")
-        if beats:
-            values["cliplength"] = beats * templates.TICKS_PER_BEAT
-        elif beats == 0 and not same_file:
-            # Auto: the device measures a new file itself
-            values["cliplength"] = None
-        return values
+        return loop_inst_values(pad.params, same_file)
 
     def window(pad: Pad) -> dict:
         if pad.start is None and pad.length is None:

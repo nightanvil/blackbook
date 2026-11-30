@@ -953,9 +953,9 @@ function markPadsPlaying() {
   });
 }
 
-// Pad type of the pad grid: the project's Pads tab edits one-shot tracks, the builder its own type
+// Pad type of the pad grid: the project's Pads tab edits the type of its track, the builder its own type
 function padKind() {
-  if (typeof proj !== "undefined" && proj.padsOpen) return "oneshot";
+  if (typeof proj !== "undefined" && proj.padsOpen) return proj.padsOpen.kind;
   return state.buildType === "loop" ? "loop" : "oneshot";
 }
 
@@ -1758,9 +1758,9 @@ function padStem(pad) {
 }
 
 // The device seeds group n with the loop on the top-row pad with celldisppos n
-function defaultLoopGroups() {
+function defaultLoopGroups(pads = state.pads) {
   return Array.from({ length: LOOP_GROUP_COUNT }, (_, i) => {
-    const pad = state.pads[i];
+    const pad = pads[i];
     return pad ? { name: padStem(pad), mask: 1 << i, quant: 1 } : { name: "", mask: 0, quant: 1 };
   });
 }
@@ -1821,7 +1821,7 @@ async function previewLoopGroup(index, group) {
 function renderLoopGroups() {
   const box = document.getElementById("b-loopgroups");
   if (!box) return;
-  if (state.buildType !== "loop") { box.hidden = true; return; }
+  if (padKind() !== "loop") { box.hidden = true; return; }
   box.hidden = false;
   const auto = !state.loopGroups;
   const groups = state.loopGroups || defaultLoopGroups();

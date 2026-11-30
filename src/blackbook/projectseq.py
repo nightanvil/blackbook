@@ -11,7 +11,11 @@ import re
 from dataclasses import dataclass, field
 
 from . import padparams
-from .patchedit import cells, edit_oneshot, parse_attrs, set_attrs
+from .patchedit import cells, edit_loop_groups, edit_oneshot, parse_attrs, set_attrs
+
+# Track types whose pads blackbook edits in a project, with their instrument cell and parameter table
+PAD_TRACKS = {"samtrack": ("saminst", "oneshot"), "looptrack": ("loopinst", "loop")}
+LOOP_GROUPS = 8
 
 TICKS_PER_STEP = 960
 OFFSET_UNIT = 10
@@ -110,12 +114,15 @@ def read_sequence(cell_text: str) -> dict:
 
 
 def pads_of(text: str, track: Track) -> list[dict]:
-    """Pads of a one-shot track: position, file reference, window and sound parameters."""
+    """Pads of a one-shot or loop track: position, file reference, window and sound parameters."""
+    if track.type not in PAD_TRACKS:
+        return []
+    inst_type, kind = PAD_TRACKS[track.type]
     body = text[track.start:track.end]
     all_cells = cells(body)
     pads: list[dict] = []
     for i, cell in enumerate(all_cells):
-        if cell.type != "saminst" or "celldisppos" not in cell.attrs:
+        if cell.type != inst_type or "celldisppos" not in cell.attrs:
             continue
         nxt = all_cells[i + 1] if i + 1 < len(all_cells) and all_cells[i + 1].type == "samasst" else None
         filename = nxt.attrs.get("filename", "") if nxt else ""
@@ -128,10 +135,28 @@ def pads_of(text: str, track: Track) -> list[dict]:
                 "start": _int(nxt.attrs, "samstart"),
                 "length": _int(nxt.attrs, "samlen"),
                 "loop_mode": _int(cell.attrs, "loopmodes"),
-                "params": padparams.read(cell.attrs),
+                "params": padparams.read(cell.attrs, kind),
             }
         )
     return pads
+
+
+def loop_groups_of(text: str, track: Track) -> list[dict] | None:
+    """Loop groups of a loop track by lgindex; None when the track has none."""
+    groups: dict[int, dict] = {}
+    for cell in cells(text[track.start:track.end]):
+        if cell.type != "loopgroup":
+            continue
+        a = cell.attrs
+        try:
+            index = int(a.get("lgindex", ""))
+            group = {"name": a.get("cellname", ""), "mask": int(a.get("lgmask", 0) or 0), "quant": int(a.get("quantsizeseq", 1) or 0)}
+        except ValueError:
+            continue
+        groups.setdefault(index, group)
+    if not groups:
+        return None
+    return [groups.get(i, {"name": "", "mask": 0, "quant": 1}) for i in range(LOOP_GROUPS)]
 
 
 def read_project(text: str) -> dict:
@@ -159,7 +184,8 @@ def read_project(text: str) -> dict:
                 "midiinchan": _int(track.attrs, "midiinchan"),
                 "midioutchan": _int(track.attrs, "midioutchan"),
                 "sequences": sequences,
-                "pads": pads_of(text, track) if track.type == "samtrack" else [],
+                "pads": pads_of(text, track),
+                "groups": loop_groups_of(text, track) if track.type == "looptrack" else None,
             }
         )
     # The device shows the tracks by their position, not by their order in the file
@@ -275,8 +301,10 @@ class TrackChange:
     midiinchan: int | None = None
     midioutchan: int | None = None
     sequences: list[dict] = field(default_factory=list)
-    # celldisppos to (saminst values, samasst values), as patchedit.edit_oneshot takes them
+    # celldisppos to (instrument values, samasst values), as patchedit.edit_oneshot takes them
     pad_updates: dict[int, tuple[dict, dict]] = field(default_factory=dict)
+    # Loop tracks: values of the loop groups by lgindex (cellname, lgmask, quantsizeseq); None leaves them
+    groups: list[dict] | None = None
 
 
 def apply_changes(text: str, changes: list[TrackChange]) -> str:
@@ -290,14 +318,20 @@ def apply_changes(text: str, changes: list[TrackChange]) -> str:
         body = text[track.start:track.end]
         for seq in change.sequences:
             body = write_sequence(body, seq, newline)
-        if change.pad_updates:
-            if track.type != "samtrack":
-                raise SequenceError(f"track {change.index} is not a one-shot track")
-            body, errors = edit_oneshot(body, change.pad_updates)
+        if change.pad_updates or change.groups is not None:
+            if track.type not in PAD_TRACKS:
+                raise SequenceError(f"track {change.index} is not a one-shot or loop track")
+            if change.groups is not None and track.type != "looptrack":
+                raise SequenceError(f"track {change.index} is not a loop track")
+            errors: list[str] = []
+            if change.pad_updates:
+                body, errors = edit_oneshot(body, change.pad_updates, PAD_TRACKS[track.type][0])
+            if change.groups is not None and not errors:
+                body, errors = edit_loop_groups(body, change.groups)
             if errors:
                 raise SequenceError("; ".join(errors))
             if newline == "\r\n":
-                # New pad cells are built with \n; the file uses \r\n
+                # New cells are built with \n; the file uses \r\n
                 body = re.sub(r"(?<!\r)\n", "\r\n", body)
         values: dict[str, object] = {}
         if change.midiinchan is not None:

@@ -246,3 +246,61 @@ def test_describe_changes_names_pads_and_attributes(card: Path, tmp_path: Path) 
         assert sorted(plan["changes"]) == ["pad 1: fx1send '0' -> '500'", "pad 9: fx1send '0' -> '500'"]
         new_plan = client.post("/api/build/plan", json={**body, "base_ref": None, "mode": "new", "name": "X"}).json()
         assert new_plan["changes"] is None
+
+
+def loop_project(card: Path) -> Path:
+    project = card / "Projects" / "Loops"
+    make_wav(project / "RC000001.wav", frames=88200)
+    text = (
+        '﻿<?xml version="1.0" encoding="UTF-8"?>\n<document>\n    <session version="2">\n'
+        '        <track type="looptrack">\n'
+        '            <params selcellpos="8" celldisppos="1" cellname="Loops" midiinchan="2" duckpad="8"/>\n'
+        '            <cell type="loopinst">\n'
+        '                <params gaindb="0" celldisppos="8" quantsize="3" synctype="5" beatcount="0" cliplength="7680" lfx="1"/>\n'
+        "            </cell>\n"
+        '            <cell type="samasst">\n'
+        '                <params filename=".\\RC000001.wav" samstart="0" samlen="88200" loopstart="0" loopend="88200"/>\n'
+        "                <slices/>\n"
+        "            </cell>\n"
+        '            <cell type="noteseq">\n'
+        '                <params cellname="" celldisppos="0"/>\n'
+        "                <sequence/>\n"
+        "            </cell>\n"
+        '            <cell type="loopgroup">\n'
+        '                <params cellname="RC000001" lgindex="0" lgmask="256" lgcustom="0" quantsizeseq="1"/>\n'
+        "            </cell>\n"
+        "        </track>\n    </session>\n</document>\n"
+    )
+    project.joinpath("project.xml").write_bytes(text.encode())
+    return project
+
+
+def test_project_loop_track_pads_and_groups(card: Path, tmp_path: Path) -> None:
+    project = loop_project(card)
+    app = create_app(card, [], tmp_path / "copies", inbox_dir=tmp_path / "inbox")
+    with TestClient(app) as client:
+        detail = client.get("/api/project/detail", params={"name": "Loops"}).json()
+        track = detail["tracks"][0]
+        assert track["type"] == "looptrack"
+        assert [p["slot"] for p in track["pads"]] == [8]
+        assert track["pads"][0]["params"]["beatcount"] == 0
+        assert track["groups"][0] == {"name": "RC000001", "mask": 256, "quant": 1}
+
+        pads = [
+            {"slot": 8, "source": track["pads"][0]["source"], "params": {"gaindb": -2000, "beatcount": 0}},
+            {"slot": 0, "source": "card:Samples/Pack/BD.wav", "params": {"beatcount": 4}},
+        ]
+        groups = [{"name": "Both", "mask": 257, "quant": 2}] + [{"name": "", "mask": 0, "quant": 1}] * 7
+        body = {"name": "Loops", "tracks": [{"index": 0, "pads": pads, "groups": groups}]}
+        client.put("/api/project/sequences", json=body).raise_for_status()
+
+    text = (project / "project.xml").read_text(encoding="utf-8-sig")
+    all_cells = patchedit.cells(text)
+    insts = {int(c.attrs["celldisppos"]): (c.attrs, all_cells[i + 1].attrs) for i, c in enumerate(all_cells) if c.type == "loopinst"}
+    assert insts[8][0]["gaindb"] == "-2000" and insts[8][0]["cliplength"] == "7680" and insts[8][0]["lfx"] == "1"
+    assert insts[0][0]["cliplength"] == "3840"
+    assert insts[0][1]["filename"] == "Samples\\Pack\\BD.wav" and insts[0][1]["samlen"] == "2000"
+    groups_xml = [c.attrs for c in all_cells if c.type == "loopgroup"]
+    assert groups_xml[0] == {"cellname": "Both", "lgindex": "0", "lgmask": "257", "lgcustom": "0", "quantsizeseq": "2"}
+    assert len(groups_xml) == 8
+    assert 'duckpad="8"' in text
