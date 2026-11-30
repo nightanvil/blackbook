@@ -77,6 +77,11 @@ function midiOptions(value) {
   return select;
 }
 
+// Master FX, playback tempo and mixer values of a project track for fxEngine
+function projectFxContext(track) {
+  return { fx: proj.data ? proj.data.fx : null, tempo: proj.tempo, mix: track ? track.mix : null };
+}
+
 function currentTrack() { return proj.data ? proj.data.tracks[proj.track] : null; }
 
 function currentSeq(create = false) {
@@ -1432,11 +1437,7 @@ const seqPlayer = {
     const node = ctx.createBufferSource();
     node.buffer = buffer;
     node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
-    const gain = ctx.createGain();
-    gain.gain.value = Math.pow(10, (p.gaindb || 0) / 1000 / 20) * (velocity / 127);
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = Math.max(-1, Math.min(1, (p.panpos || 0) / 1000));
-    node.connect(gain).connect(pan).connect(audioOut.master);
+    fxEngine.connectVoice(ctx, node, p, velocity / 127, projectFxContext(currentTrack()));
     // A pad in a choke group cuts the other pads of its group
     const group = p.chokegrp || 0;
     if (group) {

@@ -212,19 +212,20 @@ function stopAll() {
   padPreview.stop();
   if (groupPreview.index != null) { groupPreview.stop(); renderLoopGroups(); }
   if (seqPlayer.playing) { seqPlayer.stop(); renderSequencer(); }
+  fxEngine.silence();
   markPlaying();
 }
 
 function loadPrefs() {
   try {
     const prefs = JSON.parse(localStorage.getItem("blackbook-audio") || "{}");
-    return { volume: prefs.volume ?? 1, loop: !!prefs.loop, preview: prefs.preview ?? true };
-  } catch (_) { return { volume: 1, loop: false, preview: true }; }
+    return { volume: prefs.volume ?? 1, loop: !!prefs.loop, preview: prefs.preview ?? true, fx: prefs.fx ?? true };
+  } catch (_) { return { volume: 1, loop: false, preview: true, fx: true }; }
 }
 
 function savePrefs() {
   try {
-    localStorage.setItem("blackbook-audio", JSON.stringify({ volume: audioOut.volume, loop: audioOut.loop, preview: state.autoPreview }));
+    localStorage.setItem("blackbook-audio", JSON.stringify({ volume: audioOut.volume, loop: audioOut.loop, preview: state.autoPreview, fx: fxEngine.enabled }));
   } catch (_) { /* storage unavailable */ }
 }
 
@@ -233,6 +234,21 @@ function setupAudioControls() {
   const volume = document.getElementById("volume");
   const loop = document.getElementById("loop-btn");
   const preview = document.getElementById("preview-btn");
+  const fxBtn = document.getElementById("fx-btn");
+  const showFx = () => {
+    fxBtn.classList.toggle("on", fxEngine.enabled);
+    fxBtn.title = fxEngine.enabled
+      ? "FX on: pads and sequences play with the delay and reverb sends, as on the device (approximation). Click to switch off."
+      : "FX off: pads and sequences play dry. Click to switch on.";
+  };
+  fxEngine.enabled = prefs.fx;
+  showFx();
+  fxBtn.addEventListener("click", () => {
+    fxEngine.enabled = !fxEngine.enabled;
+    if (!fxEngine.enabled) fxEngine.silence();
+    showFx();
+    savePrefs();
+  });
   const showPreview = () => {
     preview.classList.toggle("on", state.autoPreview);
     preview.title = state.autoPreview
@@ -1489,8 +1505,8 @@ async function openAudioEditor(source, target) {
 
 // ---------- pad preview and graphics ----------
 
-// Preview of what can be reproduced close to the device: level, pitch, pan, reverse, start and length.
-// Filter, resonance, overdrive, envelope, LFO and the effect sends are left out on purpose.
+// Preview of what can be reproduced close to the device: level, pitch, pan, reverse, start and length,
+// and the delay and reverb sends through fxEngine. Filter, resonance, overdrive, envelope and LFO are left out.
 // token: every new request wins, a slow load of an earlier pad is dropped when it arrives
 const padPreview = {
   ctx: null,
@@ -1504,6 +1520,13 @@ const padPreview = {
     markPadsPlaying();
   },
 };
+
+// Master FX, tempo and mixer values for pad playback: the open project's track in the Pads or Loops tab,
+// otherwise the builder, which has no project and plays with the default master FX
+function padFxContext() {
+  if (typeof proj !== "undefined" && proj.padsOpen && proj.data) return projectFxContext(currentTrack());
+  return { fx: null, tempo: FX_BUILDER_TEMPO, mix: null };
+}
 
 async function previewPad(pad) {
   if (!pad || !pad.source) return;
@@ -1532,13 +1555,9 @@ async function previewPad(pad) {
   const node = ctx.createBufferSource();
   node.buffer = buffer;
   node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
-  const gain = ctx.createGain();
-  gain.gain.value = Math.pow(10, (p.gaindb || 0) / 1000 / 20);
-  const pan = ctx.createStereoPanner();
-  pan.pan.value = Math.max(-1, Math.min(1, (p.panpos || 0) / 1000));
   // A loop pad with Loop on repeats like on the device
   node.loop = audioOut.loop || (padKind() === "loop" && p.loopmode === 1);
-  node.connect(gain).connect(pan).connect(audioOut.master);
+  fxEngine.connectVoice(ctx, node, p, 1, padFxContext());
   node.onended = () => { if (padPreview.node === node) { padPreview.node = null; padPreview.pad = null; } markPlaying(); markPadsPlaying(); };
   padPreview.node = node;
   padPreview.pad = pad;
@@ -1720,11 +1739,11 @@ function renderPadEditor() {
     if (tab === "Env/LFO") content.unshift(envLfoGraphics());
     if (tab === "Setup" && isLoop) content.push(beatHelper(pad, slot));
     if (tab === "Sound" && isLoop) {
-      content.push(el("p", { class: "muted hint-small" }, "▶ plays the loop at its own tempo with level, pitch and pan, as the waveform preview on the device does. Time-stretching to the project tempo, filter, resonance, overdrive, delay and reverb are heard on the device only."));
+      content.push(el("p", { class: "muted hint-small" }, "▶ plays the loop at its own tempo with level, pitch, pan, delay and reverb (FX button, top bar). Time-stretching to the project tempo, filter, resonance and overdrive are heard on the device only."));
     } else if (tab !== "Setup") {
       content.push(el("p", { class: "muted hint-small" }, tab === "Env/LFO"
         ? "The envelope curve is an approximation: times follow the device manual (attack up to about 9 s, decay and release up to about 38 s), the exact curve shape is unknown. Envelope and LFO are heard on the device only."
-        : "▶ plays the pad with level, pitch, pan, reverse, start and length. Filter, resonance, overdrive, delay and reverb are heard on the device only."));
+        : "▶ plays the pad with level, pitch, pan, reverse, start and length, delay and reverb (FX button, top bar). Filter, resonance and overdrive are heard on the device only."));
     }
   }
 
@@ -1736,7 +1755,7 @@ function renderPadEditor() {
           ? el("span", { class: "warn" }, `${selectedPads().length} pads selected (${selectedPads().map((p) => padNumber(Number(Object.keys(state.pads).find((k) => state.pads[k] === p)))).join(", ")}): changes apply to all of them. Click a pad without Ctrl to select one again.`)
           : el("span", { class: "muted path" }, sourcePath(pad.source))),
       el("span", {},
-        el("button", { class: "small", title: isLoop ? "Preview the loop with level, pitch and pan" : "Preview with level, pitch, pan, reverse, start and length", onclick: () => previewPad(pad) }, "▶"), " ",
+        el("button", { class: "small", title: isLoop ? "Preview the loop with level, pitch, pan, delay and reverb" : "Preview with level, pitch, pan, reverse, start, length, delay and reverb", onclick: () => previewPad(pad) }, "▶"), " ",
         el("button", { class: "small", title: "Copy pad with all settings (Ctrl+C)", onclick: () => copyPad(slot) }, "Copy"), " ",
         state.padClipboard ? el("button", { class: "small", title: `Replace this pad with ${clipboardLabel()} (Ctrl+V)`, onclick: () => pastePad(slot) }, "Paste") : null,
         state.padClipboard ? " " : null,
@@ -1965,6 +1984,7 @@ async function previewLoopGroup(index, group) {
   const when = ctx.currentTime + 0.05;
   groupPreview.index = index;
   groupPreview.slots = new Set(slots);
+  const fxInfo = padFxContext();
   pads.forEach((pad, i) => {
     const audio = audios[i];
     const p = pad.params || {};
@@ -1974,11 +1994,7 @@ async function previewLoopGroup(index, group) {
     node.buffer = buffer;
     node.loop = (p.loopmode ?? 1) === 1;
     node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
-    const gain = ctx.createGain();
-    gain.gain.value = Math.pow(10, (p.gaindb || 0) / 1000 / 20);
-    const pan = ctx.createStereoPanner();
-    pan.pan.value = Math.max(-1, Math.min(1, (p.panpos || 0) / 1000));
-    node.connect(gain).connect(pan).connect(audioOut.master);
+    fxEngine.connectVoice(ctx, node, p, 1, fxInfo);
     node.start(when);
     groupPreview.nodes.push(node);
   });

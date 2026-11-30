@@ -462,7 +462,7 @@ button.danger:hover { background: color-mix(in srgb, var(--err) 14%, transparent
 .audioctl { display: inline-flex; align-items: center; gap: 2px; }
 .audioctl #volume { width: 80px; }
 .audioctl .iconbtn:disabled { opacity: .35; cursor: default; }
-#loop-btn.on, #preview-btn.on { color: var(--accent); background: var(--panel-2); }
+#loop-btn.on, #preview-btn.on, #fx-btn.on { color: var(--accent); background: var(--panel-2); }
 .browser-head label.check { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 .browser-head label.check input { padding: 0; }
 

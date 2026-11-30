@@ -14,7 +14,7 @@ PROJECT = (
     "﻿<document>\r\n"
     '    <session version="2">\r\n'
     '        <track type="samtrack">\r\n'
-    '            <params cellname="Drums" midiinchan="1" midioutchan="0" other="x"/>\r\n'
+    '            <params cellname="Drums" midiinchan="1" midioutchan="0" other="x" trkgain="-6300" trkfx2send="617"/>\r\n'
     '            <cell type="noteseq">\r\n'
     '                <params cellname="Seq 1" notesteplen="10" notestepcount="16" notestepcountset="1" seqstepmode="1" celldisppos="0" quantsizeseq="1" uiseqknobmode="2" seqslide="0"/>\r\n'
     "                <sequence>\r\n"
@@ -38,6 +38,9 @@ PROJECT = (
     "        </track>\r\n"
     '        <track type="mastrack">\r\n'
     '            <params globtempo="123" swing="55"/>\r\n'
+    '            <cell type="fxdelay">\r\n'
+    '                <params feedback="590" filtenable="1" cutoffFx="900" filtquality="1000" delaypingpong="0" dealybeatsync="1" delay="400" delaymustime="8"/>\r\n'
+    "            </cell>\r\n"
     "        </track>\r\n"
     "    </session>\r\n"
     "</document>\r\n"
@@ -54,6 +57,9 @@ def test_read_project() -> None:
     assert track["sequences"][1]["stepcount"] == 0 and not track["sequences"][1]["snap"]
     assert track["pads"][0]["slot"] == 8 and track["pads"][0]["length"] == 2000
     assert track["samples"] == 1 and track["position"] == 0
+    assert track["mix"] == {"trkgain": -6300, "trkpan": 0, "trkmute": 0, "trkfx1send": 0, "trkfx2send": 617}
+    assert data["fx"]["delay"]["delaymustime"] == 8 and data["fx"]["delay"]["cutoffFx"] == 900
+    assert data["fx"]["reverb"] is None
 
 
 def test_tracks_sorted_by_device_position() -> None:

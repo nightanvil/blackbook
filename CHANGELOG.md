@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ## [Unreleased]
 
+### Added
+
+- Delay and reverb in the browser: pads, loop groups and sequences play through an emulation of the device's master delay and reverb, fed by the pad's Delay and Reverb sends and the track sends of the project mixer. In a project the project's master FX, tempo and track level are used; Build uses typical project settings at 120 BPM. The FX button next to Loop in the top bar switches it on and off. It is an approximation built from measurements on the device; filter, overdrive, envelope and LFO are still heard on the device only.
+
 ### Changed
 
 - Pads are numbered as on the device: pad 1 top left, pad 16 bottom right (before: pad 1 bottom left). This applies to the pad grids, the pad editor, Review, the step sequencer (rows now start with pad 1, top left) and loop groups (group n follows pad n of the top row).

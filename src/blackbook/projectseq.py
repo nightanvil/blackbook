@@ -159,13 +159,32 @@ def loop_groups_of(text: str, track: Track) -> list[dict] | None:
     return [groups.get(i, {"name": "", "mask": 0, "quant": 1}) for i in range(LOOP_GROUPS)]
 
 
+# Master effects of the mastrack: cell type, attributes read for playback in the browser
+FX_CELLS = {
+    "delay": ("fxdelay", ("feedback", "filtenable", "cutoffFx", "filtquality", "delaypingpong", "dealybeatsync", "delay", "delaymustime")),
+    "reverb": ("fxblkreverb", ("decay", "predelay", "damping")),
+}
+MIX_KEYS = ("trkgain", "trkpan", "trkmute", "trkfx1send", "trkfx2send")
+
+
+def master_fx(text: str, track: Track) -> dict | None:
+    """Delay and reverb settings of the mastrack; None for an effect the file does not hold."""
+    found = {c.type: c.attrs for c in cells(text[track.start:track.end])}
+    result: dict = {}
+    for name, (cell_type, keys) in FX_CELLS.items():
+        attrs = found.get(cell_type)
+        result[name] = {k: _int(attrs, k) for k in keys if k in attrs} if attrs is not None else None
+    return result
+
+
 def read_project(text: str) -> dict:
-    """Tempo, swing and the instrument tracks with their sequences."""
-    result: dict = {"tempo": 120, "swing": 50, "tracks": []}
+    """Tempo, swing, master effects and the instrument tracks with mixer values and sequences."""
+    result: dict = {"tempo": 120, "swing": 50, "fx": None, "tracks": []}
     for track in tracks(text):
         if track.type == "mastrack":
             result["tempo"] = _int(track.attrs, "globtempo", 120)
             result["swing"] = _int(track.attrs, "swing", 50)
+            result["fx"] = master_fx(text, track)
             continue
         body = text[track.start:track.end]
         sequences = sorted((read_sequence(m.group()) for m in NOTESEQ_RE.finditer(body)), key=lambda s: s["slot"])
@@ -183,6 +202,7 @@ def read_project(text: str) -> dict:
                 "name": track.attrs.get("cellname", ""),
                 "midiinchan": _int(track.attrs, "midiinchan"),
                 "midioutchan": _int(track.attrs, "midioutchan"),
+                "mix": {key: _int(track.attrs, key) for key in MIX_KEYS},
                 "sequences": sequences,
                 "pads": pads_of(text, track),
                 "groups": loop_groups_of(text, track) if track.type == "looptrack" else None,

@@ -16,7 +16,7 @@ blackbook is free and stays free. If it helps you, you can buy me a coffee on [K
 
 | Status | What |
 |---|---|
-| In progress | Delay and reverb in the browser preview (device behavior measured, playback not started yet) |
+| In progress | Delay and reverb in the browser preview (pad and track sends, master FX of the project, approximation from measurements): check against the device |
 | Next | MIDI CC numbers shown on the controls, piano roll for multisample, slicer and shredder sequences |
 | Then | Slicer, shredder, multisample loop points, audio editor markers and loop points |
 | Later | Build check and firmware test suite (probe files saved by each firmware, shown in this README), external editor (Reaper), project tools (pack, clean, rename), sample organization, card and firmware tools |
@@ -31,7 +31,7 @@ blackbook is free and stays free. If it helps you, you can buy me a coffee on [K
 - **Edit:** change your own patches in place. Sequences, modulation and everything blackbook does not know stay untouched.
 - **Audio editor:** waveform view, trim, fades, gain, normalize and reverse with undo, edges snap to zero crossings so nothing clicks. Open it from a pad, the patch list or a project. Save as a new file, or overwrite the original: every patch and project that uses it is adjusted.
 - **Templates:** any one-shot, loop or multisample patch, also factory patches, as a starting point for a new one.
-- **Projects:** tracks as on the device, step sequencer for one-shot tracks with playback, free note placement and a Euclidean generator, the pads of one-shot tracks and the loops and loop groups of loop tracks edited right in the project, MIDI channels per track, missing samples and unused files.
+- **Projects:** tracks as on the device, step sequencer for one-shot tracks with playback through delay and reverb, free note placement and a Euclidean generator, the pads of one-shot tracks and the loops and loop groups of loop tracks edited right in the project, MIDI channels per track, missing samples and unused files.
 - **Backup:** snapshots of the card with history, comparison and restore. Automatic when the card is connected, and before and after blackbook writes. Restoring a single WAV shows where it is used.
 
 What comes next is in the roadmap at the top. Tell me what you need most.
