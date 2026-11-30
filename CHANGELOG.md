@@ -15,7 +15,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Changed
 
-- Projects: missing samples in the Samples tab are listed first and in red with a "missing" tag. With one track shown, a hint names missing samples of other tracks and switches to all tracks; "missing" in the project head opens the list.
+- Projects: missing samples in the Samples tab are listed first and in red. A tag says whether the whole patch folder was deleted ("patch deleted"), another folder is gone ("folder gone") or only the file ("missing"); a note above the list names each deleted patch and the tracks that used it. With one track shown, a hint names missing samples of other tracks and switches to all tracks; "missing" in the project head opens the list.
 - Pads are numbered as on the device: pad 1 top left, pad 16 bottom right (before: pad 1 bottom left). This applies to the pad grids, the pad editor, Review, the step sequencer (rows now start with pad 1, top left) and loop groups (group n follows pad n of the top row).
 
 ### Fixed

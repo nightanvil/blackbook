@@ -42,7 +42,14 @@ from . import (
 from .backup import Backup
 from .card import Card, browse
 from .carddetect import find_cards
-from .cardpath import INVALID_NAME_CHARS, join_reference, resolve_sample_reference, validate_name
+from .cardpath import (
+    INVALID_NAME_CHARS,
+    join_reference,
+    resolve_case_insensitive,
+    resolve_sample_reference,
+    split_reference,
+    validate_name,
+)
 from .eject import EjectError, eject
 from .mapping import Zone, assign_key_ranges, automap, note_name
 from .patchindex import FACTORY_TAGS
@@ -1506,6 +1513,26 @@ def create_app(
         snapshots.after_write(what)
         return {"changed": True}
 
+    def missing_location(ref: str, project_dir: Path) -> dict:
+        """Where the path of a missing sample breaks off: the first missing folder and, inside
+        Patches or UserPatches, the patch folder that is gone."""
+        parts = split_reference(ref)
+        local = ref.replace("/", "\\").startswith(".\\") or len(parts) == 1
+        base = project_dir if local else card.root
+        parts = [p for p in parts if p != "."]
+        for depth in range(1, len(parts)):
+            if resolve_case_insensitive(base, parts[:depth]) is None:
+                folder = "/".join(parts[:depth])
+                if local:
+                    folder = f"{card.relative(project_dir)}/{folder}"
+                patch = (
+                    parts[2]
+                    if not local and depth <= 3 and len(parts) >= 4 and parts[0].casefold() in ("patches", "userpatches")
+                    else ""
+                )
+                return {"missing_folder": folder, "missing_patch": patch, "patch_folder": "/".join(parts[:3]) if patch else ""}
+        return {"missing_folder": "", "missing_patch": "", "patch_folder": ""}
+
     @app.get("/api/project/samples")
     def project_samples(name: str) -> list[dict]:
         """Every WAV a project references, once, with its card path, the number of uses and the track positions."""
@@ -1533,6 +1560,7 @@ def create_app(
                     "source": f"card:{card.relative(resolved)}" if exists else None,
                     "uses": 0,
                     "tracks": [],
+                    **({} if exists else missing_location(ref, project_dir)),
                 })
                 entry["uses"] += 1
                 if position not in entry["tracks"]:

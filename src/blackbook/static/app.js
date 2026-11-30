@@ -2331,8 +2331,25 @@ async function renderProjectSamples(name, detail) {
   // Missing samples come first so they are seen
   const shown = (all ? samples : samples.filter((s) => (s.tracks || []).includes(track.position)))
     .sort((a, b) => Number(!!a.source) - Number(!!b.source));
-  const missingElsewhere = all ? 0 : samples.filter((s) => !s.source && !(s.tracks || []).includes(track.position)).length;
+  const elsewhere = all ? [] : samples.filter((s) => !s.source && !(s.tracks || []).includes(track.position));
+  const missingElsewhere = elsewhere.length;
+  const goneElsewhere = [...new Set(elsewhere.filter((s) => s.missing_patch).map((s) => s.missing_patch))];
   const trackOf = (pos) => (hasProject ? proj.data.tracks.find((t) => t.position === pos) : null);
+  // Patch folders that are gone from the card, with the shown samples that pointed into them
+  const gonePatches = new Map();
+  for (const s of shown) {
+    if (!s.missing_patch) continue;
+    const entry = gonePatches.get(s.patch_folder) || { name: s.missing_patch, folder: s.patch_folder, count: 0, tracks: new Set() };
+    entry.count += 1;
+    (s.tracks || []).forEach((t) => entry.tracks.add(t));
+    gonePatches.set(s.patch_folder, entry);
+  }
+  const trackNames = (set) => [...set].sort().map((pos) => { const t = trackOf(pos); return t && t.name ? `${pos + 1} (${t.name})` : String(pos + 1); }).join(", ");
+  const missingTag = (s) => s.missing_patch
+    ? el("span", { class: "missing-tag", title: `The patch folder ${s.patch_folder} is no longer on the card` }, "patch deleted")
+    : s.missing_folder
+      ? el("span", { class: "missing-tag", title: `The folder ${s.missing_folder} is no longer on the card` }, "folder gone")
+      : el("span", { class: "missing-tag", title: "The folder is there, the file is not" }, "missing");
   const bubble = (pos) => {
     const t = trackOf(pos);
     return el("span", {
@@ -2346,14 +2363,17 @@ async function renderProjectSamples(name, detail) {
     shown.length ? null : el("p", { class: "muted" }, "This track uses no samples."),
     missingElsewhere
       ? el("p", { class: "seq-warn" },
-        `${missingElsewhere} missing sample${missingElsewhere > 1 ? "s are" : " is"} used by other tracks of this project.`,
+        `${missingElsewhere} missing sample${missingElsewhere > 1 ? "s are" : " is"} used by other tracks of this project.`
+          + (goneElsewhere.length ? ` Deleted patch${goneElsewhere.length > 1 ? "es" : ""}: ${goneElsewhere.join(", ")}.` : ""),
         el("button", { class: "small", onclick: () => { state.samplesAllTracks = true; renderProjectBody(); } }, "Show all tracks"))
       : null,
+    [...gonePatches.values()].map((g) => el("p", { class: "seq-warn gone-patch" },
+      el("span", {}, "Patch ", el("b", {}, g.name), ` is no longer on the card (${g.folder}). ${g.count} sample${g.count > 1 ? "s" : ""} of track ${trackNames(g.tracks)} pointed into it. Restore it from a snapshot in Backup, or load another patch into the track with Change patch.`))),
     el("table", { class: "samples-table" }, el("tbody", {}, shown.map((s) =>
       el("tr", { class: s.source ? "" : "missing", title: s.source ? "" : `Not on the card: ${s.filename.replaceAll("\\", "/")}` },
         el("td", {}, el("button", { class: "small playbtn", disabled: !s.source, "data-src": s.source || "", onclick: () => play(s.source) })),
         el("td", { class: "track-bubbles" }, (s.tracks || []).map(bubble)),
-        el("td", {}, s.path || s.filename.replaceAll("\\", "/"), s.source ? null : el("span", { class: "missing-tag" }, "missing")),
+        el("td", {}, s.path || s.filename.replaceAll("\\", "/"), s.source ? null : missingTag(s)),
         el("td", { class: "muted" }, s.uses > 1 ? `${s.uses} uses` : ""),
         el("td", { class: "sample-actions" }, s.source
           ? [

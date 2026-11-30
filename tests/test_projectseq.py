@@ -190,3 +190,28 @@ def test_load_patch_into_track_and_empty_slot(card: Path, tmp_path: Path, monkey
     assert 'other="x"' not in text  # the slot's own extra attribute is not routing, the patch replaces it
     assert text.count('<track type="mastrack">') == 1
     assert projectseq.read_project(text)["tempo"] == 123
+
+
+def test_project_samples_name_deleted_patch(card: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
+    project = card / "Projects" / "Gone"
+    project.mkdir()
+    (project / "project.xml").write_text(
+        '<document><session version="2"><track type="samtrack">'
+        '<cell type="samasst"><params filename="UserPatches\\OneShots\\Old Kit\\Clap.wav"/></cell>'
+        '<cell type="samasst"><params filename="Samples\\Pack\\Gone.wav"/></cell>'
+        '<cell type="samasst"><params filename="Samples\\Lost\\Hat.wav"/></cell>'
+        '<cell type="samasst"><params filename="Samples\\Pack\\BD.wav"/></cell>'
+        "</track></session></document>\n",
+        encoding="utf-8",
+    )
+    app = create_app(card, [], tmp_path / "copies")
+    with TestClient(app) as client:
+        samples = {s["filename"]: s for s in client.get("/api/project/samples", params={"name": "Gone"}).json()}
+    kit = samples["UserPatches\\OneShots\\Old Kit\\Clap.wav"]
+    assert kit["missing_patch"] == "Old Kit" and kit["patch_folder"] == "UserPatches/OneShots/Old Kit"
+    assert kit["missing_folder"] == "UserPatches/OneShots/Old Kit"
+    assert samples["Samples\\Pack\\Gone.wav"]["missing_folder"] == ""
+    assert samples["Samples\\Lost\\Hat.wav"]["missing_folder"] == "Samples/Lost"
+    assert samples["Samples\\Lost\\Hat.wav"]["missing_patch"] == ""
+    assert "missing_patch" not in samples["Samples\\Pack\\BD.wav"]
