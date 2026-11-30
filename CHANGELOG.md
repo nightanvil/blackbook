@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-30
+
 ### Added
 
 - Build: loop patches. 16 pads with the settings of the device's loop dashboard: Sound (level, pitch, filter, resonance, pan, overdrive, delay, reverb), Setup (Launch, Loop, Quant Size, Sync, Beat #), Env/LFO and a WAV tab. Beat # can be taken from the tempo in the file name. Up to 8 loop groups with name, loops and launch quantization, each playable together. Loop patches from the card can be edited in place or used as a template.
@@ -170,7 +172,8 @@ First public, very early version.
 - Update check against GitHub releases with in-place update and restart prompt.
 - Dark and light theme, built-in help, Ko-fi and GitHub links, running version in the top bar with a restart hint after code changes.
 
-[Unreleased]: https://github.com/nightanvil/blackbook/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/nightanvil/blackbook/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/nightanvil/blackbook/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/nightanvil/blackbook/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/nightanvil/blackbook/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/nightanvil/blackbook/compare/v0.1.3...v0.2.0

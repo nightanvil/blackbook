@@ -16,11 +16,11 @@ blackbook is free and stays free. If it helps you, you can buy me a coffee on [K
 
 | Status | What |
 |---|---|
-| In progress | Acceptance of loop patches, Change patch and the Samples tab |
+| In progress | Delay and reverb: how pad and track sends work together on the device |
 | Next | MIDI CC numbers shown on the controls, piano roll for multisample, slicer and shredder sequences |
 | Then | Slicer, shredder, multisample loop points, audio editor markers and loop points |
 | Later | External editor (Reaper), project tools (pack, clean, rename), sample organization, card and firmware tools |
-| Done | Loop patches with loop groups, Samples tab for all WAVs on the card, change the patch of a project track, projects view like the device, step sequencer for one-shot tracks with playback, Euclid and humanize, pads and MIDI channels per track, sample rename with reference update, patch list, tags, one-shot pad editor with all device settings, waveform and audio editor (pads, patches, projects, overwrite with reference update), multisample basics, backup, installer, updates, eject |
+| Done | Loop patches with loop groups (also in projects), multi-select of pads, delete patches and projects, log, Samples tab for all WAVs on the card, change the patch of a project track, projects view like the device, step sequencer for one-shot tracks with playback, Euclid and humanize, pads and MIDI channels per track, sample rename with reference update, patch list, tags, one-shot pad editor with all device settings, waveform and audio editor (pads, patches, projects, overwrite with reference update), multisample basics, backup, installer, updates, eject |
 
 ## What it does
 
