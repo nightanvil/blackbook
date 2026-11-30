@@ -17,12 +17,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Pads: Ctrl+click and Shift+click select several pads; a change in the pad editor applies to all of them, settings that differ are marked. Beat # can be set from the file names of all selected loop pads at once.
 - Pads: dragging a pad with Ctrl held copies it instead of moving it.
 - Pads: Tab and Shift+Tab in the pad grid or pad editor go to the next or previous pad and keep the same control focused.
+- Preview switch in the top bar (speaker, next to Loop): on, a click on a sample or pad plays it; off, a click only selects. It replaces the Preview checkbox of the sample browser and now covers the pads too.
+- Build shows the template or the edited patch as a small chip next to Review & save instead of a banner.
 - Delete a user patch (Patches tab) or a project with its autosave copy (Projects). blackbook lists what goes and who still uses it, takes a snapshot before and keeps a copy in the local backup folder. Factory patches are never deleted.
 
 ### Fixed
 
 - Clicking Write to card again while a save was still running started a second save that could leave the new patch without some of its samples. Writes to the card now run one at a time.
 - Review called the patch's own settings "track"; they are now listed as "patch", the name as "name".
+- Clicking quickly through pads could leave a preview playing that could not be stopped; the last click now always wins and every sounding pad shows its play sign.
+- Ctrl+drag of a pad moved it instead of copying on some systems.
+- Selected pads of a multi-selection now all look the same; the pad clicked last showed no frame until the next click. Ctrl+click and Shift+click stop the running preview.
+- Delete buttons for patches and projects are locked while they run.
 - Edit in builder and Use as template are locked while the patch loads, a second click no longer loads it twice.
 - Review and save were slow with long loops: preview.wav is now made from the start of each file only, and Review no longer renders it.
 

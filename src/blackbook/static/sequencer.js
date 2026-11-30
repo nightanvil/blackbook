@@ -412,7 +412,7 @@ function renderProjectHead() {
       el("button", { class: "iconbtn-text", disabled: !proj.history || proj.histPos >= proj.history.length - 1, title: "Redo (Ctrl+Shift+Z)", onclick: () => historyGo(1) }, "↷"),
       el("button", { disabled: !dirty, onclick: () => showProjectReload() }, "Discard"),
       el("button", { class: "primary", disabled: !dirty, onclick: saveProject }, "Save to card"),
-      el("button", { class: "danger", title: "Delete this project from the card, with its autosave copy", onclick: deleteProject }, "Delete")),
+      el("button", { class: "danger", title: "Delete this project from the card, with its autosave copy", onclick: (ev) => busyWhile(ev.currentTarget, deleteProject) }, "Delete")),
     summary ? el("div", { class: "proj-stats" },
       stat("WAVs in folder", summary.wav_files),
       stat("references", summary.references),

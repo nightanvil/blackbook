@@ -232,7 +232,13 @@ function setupAudioControls() {
   const prefs = loadPrefs();
   const volume = document.getElementById("volume");
   const loop = document.getElementById("loop-btn");
-  const preview = document.getElementById("br-preview");
+  const preview = document.getElementById("preview-btn");
+  const showPreview = () => {
+    preview.classList.toggle("on", state.autoPreview);
+    preview.title = state.autoPreview
+      ? "Preview on: samples and pads play when you click them. Click to switch off."
+      : "Preview off: a click only selects; the play buttons still play. Click to switch on.";
+  };
   const applyVolume = (v) => { audioOut.setVolume(v); player.volume = v; volume.title = `Volume ${Math.round(v * 100)} %`; };
   volume.value = prefs.volume;
   applyVolume(prefs.volume);
@@ -240,7 +246,7 @@ function setupAudioControls() {
   player.loop = prefs.loop;
   loop.classList.toggle("on", prefs.loop);
   state.autoPreview = prefs.preview;
-  preview.checked = prefs.preview;
+  showPreview();
   volume.addEventListener("input", () => { applyVolume(Number(volume.value)); savePrefs(); });
   volume.addEventListener("dblclick", () => { volume.value = 1; applyVolume(1); savePrefs(); });
   loop.addEventListener("click", () => {
@@ -253,7 +259,12 @@ function setupAudioControls() {
     if (wavePlayer.node) wavePlayer.node.loop = audioOut.loop;
     savePrefs();
   });
-  preview.addEventListener("change", () => { state.autoPreview = preview.checked; savePrefs(); });
+  preview.addEventListener("click", () => {
+    state.autoPreview = !state.autoPreview;
+    if (!state.autoPreview) stopAll();
+    showPreview();
+    savePrefs();
+  });
 }
 
 function stop() {
@@ -498,6 +509,14 @@ function renderLibrary() {
   document.getElementById(id).addEventListener("input", renderLibrary)
 );
 
+// Lock a button with a spinner while its action runs, so a second click does nothing
+async function busyWhile(button, action) {
+  if (button.disabled) return;
+  button.disabled = true;
+  button.classList.add("busy");
+  try { await action(); } finally { button.disabled = false; button.classList.remove("busy"); }
+}
+
 async function deletePatch(ref) {
   let info;
   try { info = await api("POST", "/api/patch/delete", { ref }); } catch (err) { toast(err.message, true); return; }
@@ -578,7 +597,7 @@ async function showPatch(ref) {
 
   const editable = summary && ["OneShots", "SampInst", "Loops"].includes(summary.type);
   const deleteButton = isUser
-    ? el("button", { class: "danger", title: "Delete this patch from the card", onclick: () => deletePatch(ref) }, "Delete")
+    ? el("button", { class: "danger", title: "Delete this patch from the card", onclick: (ev) => busyWhile(ev.currentTarget, () => deletePatch(ref)) }, "Delete")
     : null;
   const editButtons = editable
     ? el("div", { style: "margin-top:10px;display:flex;gap:8px" },
@@ -914,7 +933,7 @@ function renderPads() {
       const pad = state.pads[slot];
       const node = el("div", {
         class: "pad" + (pad ? " filled" : "") + (pad && !pad.source ? " missing" : "") + (state.selectedPad === slot ? " selected" : "")
-          + (state.padSelection.has(slot) ? " multi" : ""),
+          + (state.padSelection.has(slot) || (state.selectedPad === slot && state.padSelection.size) ? " multi" : ""),
         onclick: (ev) => clickPad(ev, slot),
         tabindex: "-1",
       }, el("span", { class: "num" }, padNumber(slot)), el("span", { class: "sample" }, pad ? (pad.source ? baseName(pad.source) : pad.filename + " (missing)") : ""));
@@ -924,11 +943,9 @@ function renderPads() {
         node.addEventListener("dragstart", (ev) => {
           ev.dataTransfer.setData("application/x-blackbook-pad", String(slot));
           ev.dataTransfer.effectAllowed = "copyMove";
+          padDrag.copy = ev.ctrlKey || ev.metaKey || keysHeld.ctrl;
         });
       }
-      node.addEventListener("dragover", (ev) => {
-        if (ev.dataTransfer.types.includes("application/x-blackbook-pad")) ev.dataTransfer.dropEffect = ev.ctrlKey || ev.metaKey ? "copy" : "move";
-      });
       node.addEventListener("drop", (ev) => {
         const from = ev.dataTransfer.getData("application/x-blackbook-pad");
         if (from === "") return;
@@ -938,7 +955,11 @@ function renderPads() {
         const source = Number(from);
         if (source === slot) return;
         const moving = state.pads[source];
-        if (ev.ctrlKey || ev.metaKey) {
+        // Browsers report Ctrl during a drag differently: the drop effect, the key state or Ctrl at the start
+        const copy = ev.ctrlKey || ev.metaKey || keysHeld.ctrl || padDrag.copy || ev.dataTransfer.dropEffect === "copy";
+        padDrag.copy = false;
+        document.querySelectorAll("#pads .pad.over").forEach((n) => n.classList.remove("over"));
+        if (copy) {
           // Ctrl copies the pad with all its settings; a filled target is replaced
           state.pads[slot] = structuredClone(moving);
           toast(`Pad ${padNumber(source)} copied to pad ${padNumber(slot)}`);
@@ -980,15 +1001,24 @@ function markPadsPlaying() {
   if (!grid) return;
   [...grid.children].forEach((node, slot) => {
     const pad = state.pads[slot];
-    const playing = !!pad && ((padPreview.node && padPreview.pad === pad) || groupPreview.slots.has(slot));
+    const playing = !!pad && (padPreview.pad === pad || groupPreview.slots.has(slot));
     node.classList.toggle("playing", playing);
   });
 }
+
+const padDrag = { copy: false };
+const keysHeld = { ctrl: false };
+window.addEventListener("keydown", (ev) => { if (ev.key === "Control" || ev.key === "Meta") keysHeld.ctrl = true; });
+window.addEventListener("keyup", (ev) => { if (ev.key === "Control" || ev.key === "Meta") keysHeld.ctrl = false; });
+window.addEventListener("blur", () => { keysHeld.ctrl = false; });
+window.addEventListener("pointerdown", (ev) => { keysHeld.ctrl = ev.ctrlKey || ev.metaKey; }, true);
+document.addEventListener("dragover", (ev) => { if (ev.ctrlKey || ev.metaKey) keysHeld.ctrl = true; });
 
 // Ctrl+click adds or removes a pad from the selection, Shift+click selects the range in pad number order.
 // Changes in the pad editor then apply to every selected pad.
 function clickPad(ev, slot) {
   const pad = state.pads[slot];
+  if ((ev.ctrlKey || ev.metaKey || ev.shiftKey) && pad && state.selectedPad != null) padPreview.stop();
   if ((ev.ctrlKey || ev.metaKey) && pad && state.selectedPad != null) {
     if (slot === state.selectedPad) {
       const next = [...state.padSelection][0];
@@ -1016,7 +1046,8 @@ function clickPad(ev, slot) {
   }
   state.selectedPad = slot;
   state.padSelection.clear();
-  if (pad) previewPad(pad);
+  if (pad && state.autoPreview) previewPad(pad);
+  else padPreview.stop();
   renderPads();
   // Focus on the pad, so Tab goes on to the next pad
   document.getElementById("pads").children[slot].focus({ preventScroll: true });
@@ -1460,11 +1491,16 @@ async function openAudioEditor(source, target) {
 
 // Preview of what can be reproduced close to the device: level, pitch, pan, reverse, start and length.
 // Filter, resonance, overdrive, envelope, LFO and the effect sends are left out on purpose.
+// token: every new request wins, a slow load of an earlier pad is dropped when it arrives
 const padPreview = {
   ctx: null,
   node: null,
+  pad: null,
+  token: 0,
   stop() {
+    this.token += 1;
     if (this.node) { try { this.node.stop(); } catch (_) { /* already stopped */ } this.node = null; }
+    this.pad = null;
     markPadsPlaying();
   },
 };
@@ -1472,12 +1508,16 @@ const padPreview = {
 async function previewPad(pad) {
   if (!pad || !pad.source) return;
   // A second click on the same pad stops it, another pad takes over
-  const same = padPreview.node && padPreview.pad === pad;
+  const same = padPreview.pad === pad;
   padPreview.stop();
   if (same) return;
   stop();
+  const token = padPreview.token;
+  padPreview.pad = pad;
+  markPadsPlaying();
   let audio;
-  try { audio = await loadPcm(pad.source); } catch (err) { toast(err.message, true); return; }
+  try { audio = await loadPcm(pad.source); } catch (err) { if (token === padPreview.token) padPreview.stop(); toast(err.message, true); return; }
+  if (token !== padPreview.token) return;
   const p = pad.params || {};
   const frames = audio.channels[0].length;
   const start = Math.min(pad.start ?? 0, frames - 1);
@@ -1499,7 +1539,7 @@ async function previewPad(pad) {
   // A loop pad with Loop on repeats like on the device
   node.loop = audioOut.loop || (padKind() === "loop" && p.loopmode === 1);
   node.connect(gain).connect(pan).connect(audioOut.master);
-  node.onended = () => { if (padPreview.node === node) padPreview.node = null; markPlaying(); markPadsPlaying(); };
+  node.onended = () => { if (padPreview.node === node) { padPreview.node = null; padPreview.pad = null; } markPlaying(); markPadsPlaying(); };
   padPreview.node = node;
   padPreview.pad = pad;
   node.start();
@@ -2016,28 +2056,26 @@ function selectBuildType(type) {
 
 function renderMode() {
   const banner = document.getElementById("b-mode");
+  const chip = document.getElementById("b-chip");
   const name = document.getElementById("b-name");
   name.readOnly = state.mode === "edit";
   document.querySelectorAll(".seg button").forEach((b) => { b.disabled = state.mode !== "new"; });
-  // The edit notice is shown once when a patch is loaded; after "Keep editing" or a save it stays away
-  if (state.mode === "new" || (state.mode === "edit" && state.editAcknowledged)) {
-    banner.hidden = true;
-    return;
+  const base = state.baseRef ? state.baseRef.split("\\").pop() : "";
+  // Template and acknowledged edit mode show a small chip next to Review & save; the edit notice comes once
+  chip.hidden = state.mode === "new" || (state.mode === "edit" && !state.editAcknowledged);
+  if (state.mode === "copy") {
+    chip.textContent = `Template: ${base}`;
+    chip.title = "Saving creates a new user patch with the name on the left. The template stays unchanged.";
+  } else if (state.mode === "edit") {
+    chip.textContent = `Editing: ${base}`;
+    chip.title = "Saving overwrites this patch on the card. A backup snapshot is made right before.";
   }
-  const name_ = state.baseRef.split("\\").pop();
-  banner.hidden = false;
-  const text = state.mode === "edit"
-    ? [el("strong", {}, `You are editing "${name_}".`), " Saving overwrites this patch on the card. A backup snapshot is made right before."]
-    : [el("strong", {}, `Template: "${name_}".`), " Saving creates a new user patch with the name above. The original stays unchanged."];
+  banner.hidden = !(state.mode === "edit" && !state.editAcknowledged);
+  if (banner.hidden) return;
   fill(banner,
-    el("span", { class: "grow" }, ...text),
-    state.mode === "edit"
-      ? el("button", { class: "small primary", title: "Edit this patch; saving overwrites it", onclick: () => { state.editAcknowledged = true; renderMode(); } }, "Keep editing")
-      : null,
-    state.mode === "edit"
-      ? el("button", { class: "small", title: "Keep the original and save the changes under a new name", onclick: () => { state.mode = "copy"; document.getElementById("b-name").value += " copy"; renderMode(); } }, "Save as new patch instead")
-      : null,
-    el("button", { class: "small", title: "Discard all changes and start with an empty builder", onclick: resetBuilder }, "Discard and start empty"));
+    el("span", { class: "grow" }, el("strong", {}, `You are editing "${base}".`), " Saving overwrites this patch on the card. A backup snapshot is made right before."),
+    el("button", { class: "small primary", title: "Edit this patch; saving overwrites it", onclick: () => { state.editAcknowledged = true; renderMode(); } }, "Keep editing"),
+    el("button", { class: "small", title: "Keep the original and save the changes under a new name", onclick: () => { state.mode = "copy"; document.getElementById("b-name").value += " copy"; renderMode(); } }, "Save as new patch instead"));
 }
 
 document.getElementById("b-new").addEventListener("click", async () => {
