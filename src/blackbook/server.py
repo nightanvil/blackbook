@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import filecmp
 import logging
 import os
 import re
@@ -40,7 +41,7 @@ from . import (
     log as applog,
 )
 from .backup import Backup
-from .card import Card, browse
+from .card import PATCH_TYPES, Card, browse
 from .carddetect import find_cards
 from .cardpath import (
     INVALID_NAME_CHARS,
@@ -52,7 +53,7 @@ from .cardpath import (
 )
 from .eject import EjectError, eject
 from .mapping import Zone, assign_key_ranges, automap, note_name
-from .patchindex import FACTORY_TAGS
+from .patchindex import FACTORY_TAGS, PatchIndex
 from .references import find_references, reference_target, xml_files
 from .snapshot import CONFIG_NAME, MIRROR, SnapshotError, SnapshotRepo, default_target, git_executable
 from .wav import WavError, read_audio, read_info
@@ -68,6 +69,7 @@ WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 CARD_WRITES = {
     "/api/build/apply": "saving a patch",
     "/api/project/change-patch": "changing a patch in a project",
+    "/api/project/save-patch": "saving a track as a patch",
     "/api/project/sequences": "saving a project",
     "/api/sample/rename": "renaming a sample",
     "/api/sample/delete": "deleting a sample",
@@ -173,6 +175,14 @@ class ChangePatchIn(BaseModel):
     index: int | None = None  # track in the file; None adds a track at position
     position: int = 0
     ref: str  # patch, as in the patch list
+    apply: bool = False
+
+
+class SavePatchIn(BaseModel):
+    name: str  # project
+    index: int  # track in the file
+    patch_name: str
+    overwrite: bool = False  # replace a user patch of that name
     apply: bool = False
 
 
@@ -1344,7 +1354,21 @@ def create_app(
         if not text.strip():
             raise HTTPException(422, DAMAGED_XML.format(name="project.xml"))
         data = projectseq.read_project(text)
+        by_index = {t.index: t for t in projectseq.tracks(text)}
         for track in data["tracks"]:
+            # Patch folders the samples of the track point into that are gone from the card
+            gone: set[str] = set()
+            body = by_index.get(track["index"])
+            for cell in patchedit.cells(text[body.start:body.end]) if body else []:
+                ref = cell.attrs.get("filename", "") if cell.type == "samasst" else ""
+                if not ref or ref.endswith("\\"):
+                    continue
+                path = resolve_sample_reference(card.root, ref, xml_path.parent)
+                if path is None or not path.is_file():
+                    patch = missing_location(ref, xml_path.parent)["missing_patch"]
+                    if patch:
+                        gone.add(patch)
+            track["deleted_patches"] = sorted(gone)
             for pad in track["pads"]:
                 path = resolve_sample_reference(card.root, pad["filename"], xml_path.parent)
                 pad["source"] = f"card:{card.relative(path)}" if path and path.is_file() else None
@@ -1471,6 +1495,86 @@ def create_app(
         tmp.replace(xml_path)
         snapshots.after_write(what)
         return summary
+
+    @app.post("/api/project/save-patch")
+    def project_save_patch(body: SavePatchIn) -> dict:
+        """Save a project track as a user patch, as Save Patch on the device: the track with its sequences,
+        every sample copied into the patch folder, a preview.wav. The project is not changed."""
+        if not snapshots.card_present():
+            raise HTTPException(409, "card not connected")
+        xml_path = project_xml(body.name)
+        text = xml_path.read_bytes().decode("utf-8-sig")
+        track = next((t for t in projectseq.tracks(text) if t.index == body.index and t.type != "mastrack"), None)
+        if track is None:
+            raise HTTPException(400, f"no instrument track {body.index}")
+        folder = next((f for f, kind in PATCH_TYPES.items() if kind == track.type), None)
+        if folder is None:
+            raise HTTPException(400, f"tracks of type {track.type} cannot be saved as a patch")
+        patch_name = body.patch_name.strip()
+        errors, _warnings = validate_name(patch_name)
+        if errors:
+            raise HTTPException(400, f"patch name: {'; '.join(errors)}")
+        existing = resolve_case_insensitive(card.root, ["UserPatches", folder, patch_name])
+        exists = existing is not None and existing.is_dir()
+        target = existing if exists else card.root / "UserPatches" / folder / patch_name
+        ref = join_reference("UserPatches", folder, target.name)
+
+        sources: dict[str, Path] = {}
+        missing: list[str] = []
+        for cell in patchedit.cells(text[track.start:track.end]):
+            filename = cell.attrs.get("filename", "") if cell.type == "samasst" else ""
+            if not filename or filename.endswith("\\"):
+                continue
+            path = resolve_sample_reference(card.root, filename, xml_path.parent)
+            if path is None or not path.is_file():
+                missing.append(filename.replace("\\", "/"))
+            else:
+                sources[filename] = path
+        unique = list(dict.fromkeys(sources.values()))
+        # A file of the same name and content already in the patch folder is used as it is
+        same: dict[Path, str] = {}
+        if exists:
+            for src in unique:
+                twin = target / src.name
+                if src.parent != target and twin.is_file() and filecmp.cmp(src, twin, shallow=False):
+                    same[src] = twin.name
+        names = {**builder.assign_names([s for s in unique if s not in same], target if exists else None), **same}
+        copies = [
+            builder.FileCopy(src, names[src], "") for src in unique if src not in same and not (exists and src.parent == target)
+        ]
+        summary = {
+            "patch": ref.replace("\\", "/"),
+            "name": target.name,
+            "type": track.type,
+            "exists": exists,
+            "samples": len(unique),
+            "copies": len(copies),
+            "missing": sorted(set(missing)),
+        }
+        if not body.apply:
+            return summary
+        if missing:
+            raise HTTPException(409, f"{len(summary['missing'])} samples of this track are missing on the card, the patch cannot be complete")
+        if exists and not body.overwrite:
+            raise HTTPException(409, f"a patch {target.name} exists already")
+        xml = projectseq.track_as_patch(text, body.index, target.name, lambda f: names[sources[f]] if f in sources else "")
+        if track.type == "looptrack":
+            preview = [(p, None, 2.0) for p in unique[:4]]
+        elif track.type == "samtrack":
+            preview = [(p, None, 0.5) for p in unique]
+        else:
+            preview = [(p, None, 1.0) for p in unique[:8]]
+        tags = PatchIndex(card.index_path("UserPatches")).tags_for(ref) if exists else []
+        plan = builder.Plan(folder, "edit" if exists else "new", target, ref, xml, True, copies, tags, preview)
+        progress["what"] = f"saving patch {target.name}"
+        what = f"saving track {body.index + 1} of project {body.name} as patch {ref}"
+        report("Backup snapshot before writing", 0, 0)
+        snapshots.before_write(what)
+        written = builder.apply(card, plan, backup, report)
+        report("Backup snapshot after writing", len(copies), len(copies))
+        snapshots.after_write(what)
+        flush_to_disk()
+        return {**summary, "written": written}
 
     @app.put("/api/project/sequences")
     def project_sequences(body: ProjectChangeIn) -> dict:

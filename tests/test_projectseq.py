@@ -208,6 +208,8 @@ def test_project_samples_name_deleted_patch(card: Path, tmp_path: Path, monkeypa
     app = create_app(card, [], tmp_path / "copies")
     with TestClient(app) as client:
         samples = {s["filename"]: s for s in client.get("/api/project/samples", params={"name": "Gone"}).json()}
+        detail = client.get("/api/project/detail", params={"name": "Gone"}).json()
+    assert detail["tracks"][0]["deleted_patches"] == ["Old Kit"]
     kit = samples["UserPatches\\OneShots\\Old Kit\\Clap.wav"]
     assert kit["missing_patch"] == "Old Kit" and kit["patch_folder"] == "UserPatches/OneShots/Old Kit"
     assert kit["missing_folder"] == "UserPatches/OneShots/Old Kit"
@@ -215,3 +217,46 @@ def test_project_samples_name_deleted_patch(card: Path, tmp_path: Path, monkeypa
     assert samples["Samples\\Lost\\Hat.wav"]["missing_folder"] == "Samples/Lost"
     assert samples["Samples\\Lost\\Hat.wav"]["missing_patch"] == ""
     assert "missing_patch" not in samples["Samples\\Pack\\BD.wav"]
+
+
+def test_save_track_as_patch(card: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
+    project = card / "Projects" / "Beat"
+    project.mkdir()
+    (project / "project.xml").write_text(PROJECT, encoding="utf-8", newline="")
+    app = create_app(card, [], tmp_path / "copies")
+    body = {"name": "Beat", "index": 0, "patch_name": "My Drums"}
+    with TestClient(app) as client:
+        summary = client.post("/api/project/save-patch", json=body).json()
+        assert summary["patch"] == "UserPatches/OneShots/My Drums" and not summary["exists"]
+        assert summary["samples"] == 1 and summary["copies"] == 1 and summary["missing"] == []
+        assert client.post("/api/project/save-patch", json={**body, "apply": True}).status_code == 200
+        again = client.post("/api/project/save-patch", json={**body, "apply": True})
+        assert again.status_code == 409
+        assert client.post("/api/project/save-patch", json={**body, "apply": True, "overwrite": True}).status_code == 200
+    patch = card / "UserPatches" / "OneShots" / "My Drums"
+    raw = (patch / "patch.xml").read_bytes()
+    text = raw.decode("utf-8")
+    assert raw.startswith(b"\xef\xbb\xbf") and b"\r\n" not in raw
+    assert text.startswith('﻿<?xml version="1.0" encoding="UTF-8"?>\n<document>\n    <session version="2">\n        <track type="samtrack">')
+    assert 'cellname="My Drums"' in text and 'filename="BD.wav" samstart="0" samlen="2000"' in text
+    assert text.count('<cell type="noteseq">') == 2 and 'midiinchan="1"' in text
+    assert (patch / "BD.wav").is_file() and (patch / "preview.wav").is_file()
+    # Overwriting keeps the files of the folder and copies nothing twice
+    assert sorted(p.name for p in patch.iterdir()) == ["BD.wav", "patch.xml", "preview.wav"]
+    # The project stays as it was
+    assert (project / "project.xml").read_bytes().decode("utf-8") == PROJECT
+
+
+def test_save_patch_needs_every_sample(card: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
+    project = card / "Projects" / "Beat"
+    project.mkdir()
+    (project / "project.xml").write_text(PROJECT.replace("Pack\\BD.wav", "Gone\\BD.wav"), encoding="utf-8", newline="")
+    app = create_app(card, [], tmp_path / "copies")
+    body = {"name": "Beat", "index": 0, "patch_name": "Broken"}
+    with TestClient(app) as client:
+        assert client.post("/api/project/save-patch", json=body).json()["missing"] == ["Samples/Gone/BD.wav"]
+        assert client.post("/api/project/save-patch", json={**body, "apply": True}).status_code == 409
+        assert client.post("/api/project/save-patch", json={**body, "patch_name": "a/b"}).status_code == 400
+    assert not (card / "UserPatches" / "OneShots" / "Broken").exists()

@@ -545,6 +545,68 @@ function trackIcon(type) {
 const TYPE_DIRS = { samtrack: "OneShots", multisamtrack: "SampInst", looptrack: "Loops", slicertrack: "Slicer", granslicertrack: "Shredder" };
 
 // Choose a patch for a track (index) or an empty slot (index null), then load it into the project
+// Save a track as a user patch, as Save Patch on the device. Resolves true when the patch was written.
+async function savePatch(index) {
+  if (isDirty()) {
+    await showMessage("Save first", "This project has unsaved changes. Save them to the card or discard them first: the patch is made from the project on the card.");
+    return false;
+  }
+  const track = proj.data.tracks[index];
+  const dialog = document.getElementById("message-dialog");
+  const nameIn = el("input", { type: "text", value: track.name || `Track ${track.position + 1}`, maxlength: 32, class: "sp-name" });
+  const info = el("p", { class: "muted" }, "");
+  const saveBtn = el("button", { class: "primary", disabled: true }, "Save patch");
+  let plan = null;
+  let timer = 0;
+  const check = async () => {
+    const name = nameIn.value.trim();
+    plan = null;
+    saveBtn.disabled = true;
+    if (!name) { info.textContent = "Enter a name."; return; }
+    try {
+      const result = await api("POST", "/api/project/save-patch", { name: proj.name, index: track.index, patch_name: name });
+      if (nameIn.value.trim() !== name) return;
+      plan = result;
+    } catch (err) { info.className = "err"; info.textContent = err.message; return; }
+    const lines = [`${plan.patch}: ${plan.samples} sample${plan.samples === 1 ? "" : "s"}, ${plan.copies} copied into the patch folder, sequences included, a preview is made.`];
+    if (plan.missing.length) {
+      lines.push("", `${plan.missing.length} sample${plan.missing.length === 1 ? " is" : "s are"} missing on the card, the patch cannot be saved:`, ...plan.missing);
+    } else if (plan.exists) {
+      lines.push("", `A user patch ${plan.name} exists: its patch.xml and preview are replaced, the files in its folder stay. Tags stay.`);
+    }
+    lines.push("", "The project is not changed. A snapshot is taken before and after, if the backup is set up.");
+    info.className = plan.missing.length ? "err" : plan.exists ? "warn" : "muted";
+    info.textContent = lines.join("\n");
+    saveBtn.disabled = plan.missing.length > 0;
+    saveBtn.textContent = plan.exists ? "Overwrite patch" : "Save patch";
+  };
+  nameIn.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(check, 250); });
+  const ok = await new Promise((resolve) => {
+    const done = (value) => { dialog.onclose = null; dialog.close(); resolve(value); };
+    fill(document.getElementById("message-content"),
+      el("h2", {}, `Save track ${track.position + 1} as a patch`),
+      el("label", { class: "sp-label" }, "Name ", nameIn),
+      info);
+    saveBtn.onclick = () => done(true);
+    fill(document.getElementById("message-actions"), el("button", { onclick: () => done(false) }, "Cancel"), saveBtn);
+    dialog.onclose = () => { if (!dialog.open) resolve(false); };
+    dialog.showModal();
+    nameIn.select();
+    check();
+  });
+  if (!ok || !plan) return false;
+  try {
+    await api("POST", "/api/project/save-patch", { name: proj.name, index: track.index, patch_name: plan.name, overwrite: plan.exists, apply: true });
+    toast(`Saved ${plan.patch}`);
+    loadLibrary().catch(() => {});
+    loadProjects();
+    return true;
+  } catch (err) {
+    toast(err.message, true);
+    return false;
+  }
+}
+
 async function choosePatch(index, position) {
   if (isDirty()) {
     await showMessage("Save first", "This project has unsaved changes. Save them to the card or discard them before you load a patch.");
@@ -594,6 +656,13 @@ async function choosePatch(index, position) {
   });
   stop();
   if (!picked) return;
+  if (track) {
+    const answer = await showMessage(`Save track ${position + 1} first?`,
+      `The patch ${picked.name} replaces the sound and pads of track ${position + 1}${track.name ? ` (${track.name})` : ""}. Save the track as a user patch first to keep them.`,
+      [{ label: "Cancel", value: null }, { label: "Don't save", value: "skip" }, { label: "Save patch ...", value: "save", primary: true }]);
+    if (!answer) return;
+    if (answer === "save" && !(await savePatch(index))) return;
+  }
   const body = { name: proj.name, index, position, ref: picked.ref };
   let plan;
   try { plan = await api("POST", "/api/project/change-patch", body); } catch (err) { toast(err.message, true); return; }
@@ -647,13 +716,20 @@ function renderTracks() {
       title: `Track ${pos + 1}: ${TRACK_LABELS[t.type] || t.type}`,
       onclick: () => selectTrack(i),
     },
-      el("div", { class: "bb-head" }, t.name || `Track ${pos + 1}`),
+      el("div", {
+        class: "bb-head" + (t.deleted_patches && t.deleted_patches.length ? " gone" : ""),
+        title: t.deleted_patches && t.deleted_patches.length
+          ? `The patch ${t.deleted_patches.join(", ")} of this track is no longer on the card; its samples are missing. Details in the Samples tab.`
+          : "",
+      }, t.name || `Track ${pos + 1}`),
       trackIcon(t.type),
       el("div", { class: "bb-config" },
         el("div", { class: "bb-config-title" }, "Config"),
         el("label", { title: "MIDI channel the track listens on (MIDI In Chan)" }, "MIDI In", inSel),
         el("label", { title: "MIDI channel the track sends on (MIDI OutCh)" }, "MIDI Out", outSel)),
-      el("button", { class: "bb-change", title: "Load another patch into this track, as Change Patch on the device", onclick: (e) => { e.stopPropagation(); choosePatch(i, pos); } }, "Change patch"),
+      el("div", { class: "bb-actions" },
+        el("button", { class: "bb-change", title: "Load another patch into this track, as Change Patch on the device", onclick: (e) => { e.stopPropagation(); choosePatch(i, pos); } }, "Change patch"),
+        el("button", { class: "bb-change", title: "Save this track as a user patch, as Save Patch on the device: sound, pads and sequences, the samples are copied into the patch folder", onclick: (e) => { e.stopPropagation(); savePatch(i); } }, "Save patch")),
       el("div", { class: "bb-foot" }, `Samples: ${t.samples}`, el("span", {}, `Seq: ${used}/8`)));
   });
   fill(wrap,

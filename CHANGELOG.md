@@ -13,8 +13,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 - Projects: the Pads tab of a one-shot track has a transport above the pads (Play and Stop, also Space, tempo, metronome, sequence slots), and each pad lights up in the track color when it sounds, so pad settings can be changed while the sequence plays.
 
+- Projects: Save patch on each track card saves the track as a user patch, as Save Patch on the device: sound, pads and sequences, the samples copied into the patch folder, a preview. An existing user patch can be overwritten; its files stay. Before Change patch replaces a track, blackbook asks whether to save it first.
+
 ### Changed
 
+- Projects: a track whose patch folder is no longer on the card shows its name in red on the track card.
 - Projects: missing samples in the Samples tab are listed first and in red. A tag says whether the whole patch folder was deleted ("patch deleted"), another folder is gone ("folder gone") or only the file ("missing"); a note above the list names each deleted patch and the tracks that used it. With one track shown, a hint names missing samples of other tracks and switches to all tracks; "missing" in the project head opens the list.
 - Pads are numbered as on the device: pad 1 top left, pad 16 bottom right (before: pad 1 bottom left). This applies to the pad grids, the pad editor, Review, the step sequencer (rows now start with pad 1, top left) and loop groups (group n follows pad n of the top row).
 
