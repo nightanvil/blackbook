@@ -19,6 +19,7 @@ from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
 
+import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
@@ -34,6 +35,7 @@ from . import (
     samplelib,
     sampleupdate,
     settings,
+    stretch,
     templates,
     updater,
 )
@@ -795,6 +797,26 @@ def create_app(
         headers = {"X-Sample-Rate": str(rate), "X-Channels": str(data.shape[1])}
         return Response(audioedit.pcm_bytes(data), media_type="application/octet-stream", headers=headers)
 
+    stretched: dict[tuple, tuple[np.ndarray, int]] = {}
+
+    @app.get("/api/pcm/stretch")
+    def pcm_stretch(src: str, length: int) -> Response:
+        """Audio of a WAV stretched to `length` frames without a change of pitch, as /api/pcm."""
+        path = sources.resolve(src)
+        try:
+            key = (str(path), path.stat().st_mtime_ns, length)
+            if key not in stretched:
+                info = read_info(path)
+                data, rate = read_audio(path, info)
+                stretched[key] = (stretch.stretch(data, length), rate)
+                while len(stretched) > 12:
+                    stretched.pop(next(iter(stretched)))
+            data, rate = stretched[key]
+        except (WavError, OSError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        headers = {"X-Sample-Rate": str(rate), "X-Channels": str(data.shape[1])}
+        return Response(audioedit.pcm_bytes(data), media_type="application/octet-stream", headers=headers)
+
     @app.post("/api/audio-edit/open")
     def audio_edit_open(body: EditOpenIn) -> dict:
         try:
@@ -1232,6 +1254,8 @@ def create_app(
                         "filename": filename,
                         "loop_mode": int(a.get("loopmodes", 0) or 0),
                         "params": padparams.read(a, kind),
+                        # Length in ticks the device measured for a loop on Beat # Auto
+                        "cliplength": int(a.get("cliplength", 0) or 0) if kind == "loop" else 0,
                         **window_within(nxt.attrs, wav_frames(source), slot, adjusted),
                     }
                 )

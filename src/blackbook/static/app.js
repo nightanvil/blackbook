@@ -1226,7 +1226,9 @@ function setPadParam(pad, key, value) {
 // What only a new start of the pad preview can follow: the part of the file it plays and how
 function previewShape(pad) {
   const p = pad.params || {};
-  return JSON.stringify([pad.source, pad.start ?? null, pad.length ?? null, p.reverse || 0, p.loopmode ?? null]);
+  // A loop is stretched with its beats and pitch, so these need a new start too
+  const loop = padKind() === "loop" ? [p.beatcount ?? 0, p.pitch ?? 0, p.synctype ?? null, p.quantsize ?? null, padFxContext().tempo] : [];
+  return JSON.stringify([pad.source, pad.start ?? null, pad.length ?? null, p.reverse || 0, p.loopmode ?? null, ...loop]);
 }
 
 // Called after edits: a pad preview whose file window changed starts again with the new one
@@ -1740,6 +1742,53 @@ function renderBuilderFx() {
     fxPanel(fx, () => saveBuilderFx(), () => renderBuilderFx(), "buildfx"));
 }
 
+// ---------- loops at the project tempo ----------
+
+// Beats a loop covers: Beat #, else the length the device measured (cliplength), else as the device detects
+// Auto: the power of two nearest to the length at the tempo
+function loopBeats(pad, seconds, tempo) {
+  const p = pad.params || {};
+  if (p.beatcount > 0) return p.beatcount;
+  if (pad.cliplength > 0) return pad.cliplength / 960;
+  const exact = (seconds * tempo) / 60;
+  return Math.pow(2, Math.max(0, Math.round(Math.log2(Math.max(exact, 1)))));
+}
+
+// Whether the loop follows the project tempo: Sync None or Quant Size None play it at its own tempo
+function loopFollowsTempo(pad) {
+  const p = pad.params || {};
+  return p.synctype !== 6 && p.quantsize !== 8;
+}
+
+const loopAudioCache = new Map();
+
+// Audio of a loop pad stretched to its beats at the tempo, without a change of pitch. The pad's pitch is
+// added on playback (playbackRate), so the stretch includes it and the loop keeps its length in time.
+async function loopAudio(pad, tempo) {
+  const audio = await loadPcm(pad.source);
+  const frames = audio.channels[0].length;
+  const seconds = frames / audio.rate;
+  if (!loopFollowsTempo(pad)) return { channels: audio.channels, rate: audio.rate, seconds, stretched: false };
+  const beats = loopBeats(pad, seconds, tempo);
+  const target = (beats * 60) / tempo;
+  const rate = Math.pow(2, ((pad.params || {}).pitch || 0) / 1000 / 12);
+  const length = Math.round(target * audio.rate * rate);
+  if (Math.abs(length - frames) < 2 || length / frames > 8 || length / frames < 1 / 8) {
+    return { channels: audio.channels, rate: audio.rate, seconds, stretched: false };
+  }
+  const key = `${pad.source}|${length}`;
+  if (!loopAudioCache.has(key)) {
+    const job = fetch(`/api/pcm/stretch?src=${encodeURIComponent(pad.source)}&length=${length}`).then(async (response) => {
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).detail || response.statusText);
+      return deinterleave(await response.arrayBuffer(), Number(response.headers.get("X-Channels")));
+    });
+    loopAudioCache.set(key, job);
+    job.catch(() => loopAudioCache.delete(key));
+    while (loopAudioCache.size > 24) loopAudioCache.delete(loopAudioCache.keys().next().value);
+  }
+  return { channels: await loopAudioCache.get(key), rate: audio.rate, seconds: target, stretched: true, beats };
+}
+
 async function previewPad(pad) {
   if (!pad || !pad.source) return;
   if (padKind() === "shredder") { playShredderSlice(); return; }
@@ -1751,13 +1800,17 @@ async function previewPad(pad) {
   const token = padPreview.token;
   padPreview.pad = pad;
   markPadsPlaying();
+  const isLoop = padKind() === "loop";
   let audio;
-  try { audio = await loadPcm(pad.source); } catch (err) { if (token === padPreview.token) padPreview.stop(); toast(err.message, true); return; }
+  try {
+    audio = isLoop ? await loopAudio(pad, padFxContext().tempo) : await loadPcm(pad.source);
+  } catch (err) { if (token === padPreview.token) padPreview.stop(); toast(err.message, true); return; }
   if (token !== padPreview.token) return;
   const p = pad.params || {};
   const frames = audio.channels[0].length;
-  const start = Math.min(pad.start ?? 0, frames - 1);
-  const length = Math.max(1, Math.min(pad.length && pad.length > 0 ? pad.length : frames - start, frames - start));
+  // A loop pad plays the whole file, stretched to the tempo
+  const start = isLoop ? 0 : Math.min(pad.start ?? 0, frames - 1);
+  const length = isLoop ? frames : Math.max(1, Math.min(pad.length && pad.length > 0 ? pad.length : frames - start, frames - start));
   const ctx = audioOut.context();
   const buffer = ctx.createBuffer(audio.channels.length, length, audio.rate);
   audio.channels.forEach((data, c) => {
@@ -1989,7 +2042,7 @@ function renderPadEditor() {
     content = [padControls(pad, visible)];
     if (tab === "Setup" && isLoop) content.push(beatHelper(pad, slot));
     if (tab === "Sound" && isLoop) {
-      content.push(el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, "▶ plays the loop at its own tempo with level, pitch, pan, filter, resonance, overdrive, envelope, delay and reverb (FX button, top bar for delay and reverb; all modelled on recordings of the device). Time-stretching to the project tempo is heard on the device only."));
+      content.push(el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, "▶ plays the loop stretched to the tempo without a change of pitch, as the device does (the BPM of Master FX in Build, the project tempo in a project), with level, pitch, pan, filter, resonance, overdrive, envelope, delay and reverb (FX button, top bar for delay and reverb; all modelled on recordings of the device). The length in beats is Beat #, with Auto the length the device measured or the nearest power of two. Sync None or Quant Size None play the loop at its own tempo."));
     } else if (tab !== "Setup") {
       content.push(el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, tab === "Env/LFO"
         ? "Times and curve shapes of the envelope are measured on the device: attack up to 9 s, decay and release up to 38 s, all rising with the cube of the value. ▶ plays attack, decay and sustain; release and LFO are heard on the device only."
@@ -2236,7 +2289,8 @@ async function previewLoopGroup(index, group) {
   const pads = slots.map((s) => state.pads[s]);
   if (!pads.length) return;
   let audios;
-  try { audios = await Promise.all(pads.map((p) => loadPcm(p.source))); } catch (err) { toast(err.message, true); return; }
+  const tempo = padFxContext().tempo;
+  try { audios = await Promise.all(pads.map((p) => loopAudio(p, tempo))); } catch (err) { toast(err.message, true); return; }
   const ctx = audioOut.context();
   const when = ctx.currentTime + 0.05;
   groupPreview.index = index;
@@ -2249,7 +2303,8 @@ async function previewLoopGroup(index, group) {
     audio.channels.forEach((data, c) => buffer.copyToChannel(data, c));
     const node = ctx.createBufferSource();
     node.buffer = buffer;
-    node.loop = (p.loopmode ?? 1) === 1;
+    // Launch Trigger plays a loop once, even with Loop on
+    node.loop = (p.loopmode ?? 1) === 1 && (p.samtrigtype ?? 2) !== 0;
     node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
     const voice = fxEngine.connectVoice(ctx, node, p, 1, fxInfo, when, () => pad.params);
     node.onended = () => voice.dispose();
@@ -2288,7 +2343,7 @@ function renderLoopGroups() {
         GROUP_QUANT_SIZES.map((name, i) => el("option", { value: i, selected: i === group.quant }, name)))),
       el("td", { class: "lg-actions" },
         el("button", { class: "small" + (groupPreview.index === index ? " playing" : ""), disabled: !count,
-          title: "Play the loops of this group together at their own tempo", onclick: () => previewLoopGroup(index, group) }, groupPreview.index === index ? "■" : "▶"),
+          title: "Play the loops of this group together, stretched to the tempo", onclick: () => previewLoopGroup(index, group) }, groupPreview.index === index ? "■" : "▶"),
         el("button", { class: "small", disabled: !count && !group.name, title: "Remove all loops from this group",
           onclick: () => editLoopGroups((g) => { g[index] = { name: "", mask: 0, quant: g[index].quant }; }) }, "Clear")));
   });

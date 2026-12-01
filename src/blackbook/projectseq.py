@@ -146,6 +146,9 @@ def pads_of(text: str, track: Track) -> list[dict]:
         }
         if kind == "shredder":
             pad["slices"] = slice_positions(body[nxt.start : nxt.end])
+        if kind == "loop":
+            # Length in ticks the device measured for a loop on Beat # Auto
+            pad["cliplength"] = _int(cell.attrs, "cliplength")
         pads.append(pad)
     return pads
 
