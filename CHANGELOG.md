@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
+- `preview.wav` of a Slicer patch plays its first four slices (up to 0.75 s each) instead of the start of the file; every patch type writes a preview.
 - Waveform of a loop pad shows the beats of Beat # as a grid (a stronger line and a number at every bar) and the tempo they give. One-shot pads have Loop (None, Forward, Bidirect) and Fade in Setup, as on the device; they are written to the patch, Preview does not repeat the loop.
 - Tempo analysis for loops and recordings: the Setup tab of a loop pad listens to the file and shows its tempo and beat count with the other tempi that fit, and offers it as Beat #. Files without a clear pulse are reported as unsure. In a project, a pad without a tempo in the name also gets the beat count at the project tempo as a guess.
 - MIDI CC display: a switch in the top bar shows the CC number of the blackbox under every control that has one, per pad for One-shot and Loop patches and per track for Shredder, Slicer, Multisample and the track mixer.

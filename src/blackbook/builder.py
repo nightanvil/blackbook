@@ -147,8 +147,8 @@ class Plan:
     xml_bom: bool
     copies: list[FileCopy]
     tags: list[str]
-    # Parts of preview.wav as (file, info, seconds); None leaves the preview of the patch as it is
-    preview_parts: list[tuple[Path, WavInfo | None, float]] | None
+    # Parts of preview.wav as (file, info, seconds, first frame); None leaves the preview of the patch as it is
+    preview_parts: list[tuple[Path, WavInfo | None, float, int]] | None
     errors: list[str] = field(default_factory=list)
     warnings: list[str] = field(default_factory=list)
     _preview: np.ndarray | None = field(default=None, repr=False)
@@ -163,10 +163,10 @@ class Plan:
         if self.preview_parts is None:
             return 0.0
         total = 0.0
-        for path, info, seconds in self.preview_parts:
+        for path, info, seconds, first in self.preview_parts:
             try:
                 info = info or read_info(path)
-                total += min(info.duration, seconds) + PREVIEW_GAP
+                total += min(max(0.0, info.duration - first / info.sample_rate), seconds) + PREVIEW_GAP
             except (WavError, OSError):
                 continue
         return round(total, 2)
@@ -177,7 +177,7 @@ class Plan:
         if self.preview_parts is None:
             return None
         if self._preview is None:
-            self._preview = build_preview([infos_audio(p, i, s) for p, i, s in self.preview_parts])
+            self._preview = build_preview([infos_audio(p, i, s, f) for p, i, s, f in self.preview_parts])
         return self._preview
 
 
@@ -469,9 +469,9 @@ def plan_pads(card: Card, kind: str, spec: OneShotSpec | LoopSpec, base: Base | 
         ordered = sorted(active.items(), key=lambda item: pad_number(item[0]))
         if is_loop:
             # Two seconds of each of the first four loops in pad order
-            preview = [(pad.source, infos[pad.source], 2.0) for _, pad in ordered[:4]]
+            preview = [(pad.source, infos[pad.source], 2.0, 0) for _, pad in ordered[:4]]
         else:
-            preview = [(pad.source, infos[pad.source], 0.5) for _, pad in sorted(active.items())]
+            preview = [(pad.source, infos[pad.source], 0.5, 0) for _, pad in sorted(active.items())]
 
     return Plan(type_dir, mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
 
@@ -559,7 +559,7 @@ def plan_shredder(card: Card, spec: ShredderSpec, base: Base | None = None) -> P
     copies = copies_for(names, infos, base)
     preview = None
     if not errors and samples_changed and active and info:
-        preview = [(pad.source, info, 3.0)]
+        preview = slicer_preview(pad.source, info, slices or [0]) if spec.slicer else [(pad.source, info, 3.0, 0)]
     return Plan(label, mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
 
 
@@ -694,7 +694,7 @@ def plan_multisample(card: Card, spec: MultisampleSpec, base: Base | None = None
 
     preview = None
     if not errors and samples_changed and present:
-        preview = [(pick_preview_zone(present).source, None, 2.0)]
+        preview = [(pick_preview_zone(present).source, None, 2.0, 0)]
 
     return Plan("SampInst", mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
 
@@ -707,10 +707,19 @@ def pick_preview_zone(zones: list[MultisampleZone]) -> MultisampleZone:
     return max(soft or layer, key=lambda z: z.zone.vel_high)
 
 
-def infos_audio(path: Path, info: WavInfo | None, max_seconds: float) -> np.ndarray:
+def slicer_preview(path: Path, info: WavInfo, slices: list[int]) -> list[tuple[Path, WavInfo | None, float, int]]:
+    """The first four slices, each up to 0.75 s, so the preview lets one hear how the file is cut."""
+    ordered = sorted(slices)
+    ends = [*ordered[1:], info.frames]
+    return [(path, info, min(0.75, (end - first) / info.sample_rate), first) for first, end in list(zip(ordered, ends, strict=True))[:4]
+            if end - first > 0 and first < info.frames] or [(path, info, 3.0, 0)]
+
+
+def infos_audio(path: Path, info: WavInfo | None, max_seconds: float, first: int = 0) -> np.ndarray:
     info = info or read_info(path)
     # Only the part that ends up in the preview is read and resampled
-    data, rate = read_audio(path, info, int(max_seconds * info.sample_rate) + 2)
+    data, rate = read_audio(path, info, first + int(max_seconds * info.sample_rate) + 2)
+    data = data[first:]
     data = to_stereo(resample(data, rate, PREVIEW_RATE))
     limit = int(max_seconds * PREVIEW_RATE)
     if len(data) > limit:

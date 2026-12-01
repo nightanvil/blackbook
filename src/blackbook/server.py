@@ -1763,11 +1763,11 @@ def create_app(
             raise HTTPException(409, f"a patch {target.name} exists already")
         xml = projectseq.track_as_patch(text, body.index, target.name, lambda f: names[sources[f]] if f in sources else "")
         if track.type == "looptrack":
-            preview = [(p, None, 2.0) for p in unique[:4]]
+            preview = [(p, None, 2.0, 0) for p in unique[:4]]
         elif track.type == "samtrack":
-            preview = [(p, None, 0.5) for p in unique]
+            preview = [(p, None, 0.5, 0) for p in unique]
         else:
-            preview = [(p, None, 1.0) for p in unique[:8]]
+            preview = [(p, None, 1.0, 0) for p in unique[:8]]
         tags = PatchIndex(card.index_path("UserPatches")).tags_for(ref) if exists else []
         plan = builder.Plan(folder, "edit" if exists else "new", target, ref, xml, True, copies, tags, preview)
         progress["what"] = f"saving patch {target.name}"

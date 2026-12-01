@@ -143,3 +143,19 @@ def test_slicer_templates() -> None:
     assert templates.TRACK_PARAMS["slicertrack"] == templates.TRACK_PARAMS["granslicertrack"]
     cell = "\n".join(templates.slicer_cell({"actslice": 3}))
     assert '<cell type="slicer">' in cell and 'actslice="3"' in cell
+
+
+def test_slicer_preview_plays_the_first_slices(card: Path) -> None:
+    c = Card(card)
+    wav = make_wav(card / "Samples" / "Breaks" / "Break.wav", frames=48000, channels=2, rate=48000, bits=24)
+    pad = builder.Pad(wav, slices=[0, 6000, 24000, 30000, 36000])
+    plan = builder.plan_shredder(c, builder.ShredderSpec("Chops", [], pad, slicer=True))
+    assert plan.ok, plan.errors
+    # Four slices, each as long as the slice lasts, at most 0.75 s
+    assert [(first, round(seconds, 3)) for _, _, seconds, first in plan.preview_parts] == [
+        (0, 0.125), (6000, 0.375), (24000, 0.125), (30000, 0.125),
+    ]
+    assert plan.preview is not None and plan.preview.shape[1] == 2
+    # The Shredder keeps the start of the file
+    shredder = builder.plan_shredder(c, builder.ShredderSpec("Grains", [], pad))
+    assert shredder.preview_parts == [(wav, shredder.preview_parts[0][1], 3.0, 0)]
