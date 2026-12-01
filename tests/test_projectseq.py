@@ -37,7 +37,7 @@ PROJECT = (
     "            </cell>\r\n"
     "        </track>\r\n"
     '        <track type="mastrack">\r\n'
-    '            <params globtempo="123" swing="55"/>\r\n'
+    '            <params globtempo="123" swing="55" maingain="-6000"/>\r\n'
     '            <cell type="fxdelay">\r\n'
     '                <params feedback="590" filtenable="1" cutoffFx="900" filtquality="1000" delaypingpong="0" dealybeatsync="1" delay="400" delaymustime="8"/>\r\n'
     "            </cell>\r\n"
@@ -103,6 +103,8 @@ def test_master_fx_and_mixer() -> None:
     assert 'feedback="450" filtenable="1" cutoffFx="900" filtquality="1000" delaypingpong="1"' in new
     data = projectseq.read_project(new)
     assert data["fx"]["delay"]["feedback"] == 450 and data["tracks"][0]["mix"]["trkfx1send"] == 250
+    assert data["maingain"] == -6000
+    assert projectseq.read_project(text.replace(' maingain="-6000"', ""))["maingain"] == 0
     # Only the changed attributes differ
     assert len(new) - len(text) == len(' trkfx1send="250"') and "\n" not in new.replace("\r\n", "")
     with pytest.raises(projectseq.SequenceError):

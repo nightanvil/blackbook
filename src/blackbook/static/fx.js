@@ -1,11 +1,12 @@
 "use strict";
 
-// Master delay and reverb of the blackbox 2 for playback in the browser, with pad and track sends.
-// Values follow the measurements in docs/card-format.md, section "Delay, reverb and sends".
-// Marked APPROX where only one measuring point exists or where nothing was measured.
+// Pad filter and overdrive, master delay and reverb of the blackbox 2 for playback in the browser,
+// with pad level and pan, mixer, sends and master level. Values follow the measurements in
+// docs/card-format.md, sections "Filter, resonance and overdrive", "Levels and pan" and
+// "Delay, reverb and sends". Marked APPROX where nothing or only one point was measured.
 
 // Tooltip text wherever the emulation is heard or switched
-const FX_APPROX_NOTE = "Delay and reverb here are an approximation. The effect engine of the blackbox 2 is not known; the emulation is modelled on recordings of the device output (delay times, feedback, reverb decay, pre-delay, damping, send levels). Values that were not measured are estimated. The device sounds different in detail.";
+const FX_APPROX_NOTE = "Filter, resonance, overdrive, delay and reverb here are modelled on recordings of the device output. Filter, overdrive, levels, pan, sends and echoes follow measured curves closely; the reverb is an approximation. Values that were not measured are estimated. The device sounds different in detail.";
 
 // Master FX as found in projects saved by the device; the builder has no project and uses these
 const FX_DEFAULTS = {
@@ -13,15 +14,148 @@ const FX_DEFAULTS = {
   reverb: { decay: 600, predelay: 40, damping: 500 },
 };
 const FX_BUILDER_TEMPO = 120;
+// The device runs at 48 kHz; band widths are converted at this rate
+const FX_DEVICE_RATE = 48000;
+
+// ---------- curves ----------
+
+// Frequency scale of the pad filter, the delay filter and the EQ: 20 Hz to 20.48 kHz over 0 to 1000
+function fxFrequency(value) {
+  return 20 * Math.pow(2, (10 * value) / 1000);
+}
+
+// Pad filter: dualfilcutoff below 0 is a low-pass, above 0 a high-pass, 0 is bypassed.
+// Quality from res: 0.1 at 0 to 18.1 at 1000.
+function fxPadFilter(cutoff, res) {
+  const c = Math.max(-1000, Math.min(1000, cutoff || 0));
+  if (c === 0) return null;
+  const r = Math.max(0, Math.min(1000, res || 0));
+  return {
+    type: c < 0 ? "lowpass" : "highpass",
+    frequency: fxFrequency(c < 0 ? c + 1000 : c),
+    q: 0.1 * Math.pow(2, (7.5 * r) / 1000),
+  };
+}
+
+// Overdrive: out = OVERDRIVE_OUTPUT x shape(drive x in), drive = 2^(6 x value / 1000), 1 to 64.
+// The shape was measured from a 50 Hz ramp of rising amplitude at several drive settings, as
+// [input after the drive gain, output]. Above the last point the output stays at its value,
+// below the first point it continues in a straight line with OVERDRIVE_NEGATIVE_SLOPE.
+const OVERDRIVE_SHAPE_POINTS = [
+  [-1, -1.0313], [-0.9, -1.0195], [-0.8, -1.0062], [-0.7, -0.9903], [-0.6, -0.9713], [-0.5, -0.9472],
+  [-0.4, -0.914], [-0.35, -0.8912], [-0.3, -0.8606], [-0.25, -0.8164], [-0.225, -0.782], [-0.2, -0.7368],
+  [-0.175, -0.667], [-0.15, -0.5763], [-0.125, -0.4826], [-0.1, -0.3848], [-0.075, -0.2867], [-0.05, -0.1869],
+  [-0.025, -0.0859], [0, 0], [0.025, 0.0837], [0.05, 0.1686], [0.075, 0.2472], [0.1, 0.3193], [0.125, 0.3833],
+  [0.15, 0.4412], [0.175, 0.4904], [0.2, 0.5319], [0.225, 0.567], [0.25, 0.5941], [0.275, 0.6139],
+  [0.3, 0.6259], [0.325, 0.6302],
+];
+const OVERDRIVE_NEGATIVE_SLOPE = 0.1092;
+const OVERDRIVE_OUTPUT = 0.25;
+// Input range of the wave shaper curve after the drive gain: twice full scale at the highest drive
+const OVERDRIVE_RANGE = 128;
+const OVERDRIVE_CURVE_LENGTH = 65537;
+
+// Slopes at the shape points for a monotone cubic interpolation (Fritsch-Carlson). Straight lines
+// between the points would put corners into the curve, and corners add high harmonics the device
+// does not produce. The end slopes continue into the straight line below and the flat part above.
+let overdriveSlopes = null;
+function fxOverdriveSlopes() {
+  if (overdriveSlopes) return overdriveSlopes;
+  const pts = OVERDRIVE_SHAPE_POINTS;
+  const n = pts.length;
+  const secant = [];
+  for (let i = 0; i < n - 1; i++) secant.push((pts[i + 1][1] - pts[i][1]) / (pts[i + 1][0] - pts[i][0]));
+  const m = new Array(n);
+  m[0] = OVERDRIVE_NEGATIVE_SLOPE;
+  m[n - 1] = 0;
+  for (let i = 1; i < n - 1; i++) m[i] = secant[i - 1] * secant[i] <= 0 ? 0 : (secant[i - 1] + secant[i]) / 2;
+  for (let i = 0; i < n - 1; i++) {
+    if (secant[i] === 0) { m[i] = 0; m[i + 1] = 0; continue; }
+    const a = m[i] / secant[i];
+    const b = m[i + 1] / secant[i];
+    const s = a * a + b * b;
+    if (s > 9) { const t = 3 / Math.sqrt(s); m[i] = t * a * secant[i]; m[i + 1] = t * b * secant[i]; }
+  }
+  overdriveSlopes = m;
+  return m;
+}
+
+function fxOverdriveShape(u) {
+  const pts = OVERDRIVE_SHAPE_POINTS;
+  const [firstU, firstY] = pts[0];
+  const [lastU, lastY] = pts[pts.length - 1];
+  if (u <= firstU) return firstY + OVERDRIVE_NEGATIVE_SLOPE * (u - firstU);
+  if (u >= lastU) return lastY;
+  const m = fxOverdriveSlopes();
+  let i = 1;
+  while (pts[i][0] < u) i++;
+  const [u0, y0] = pts[i - 1];
+  const [u1, y1] = pts[i];
+  const h = u1 - u0;
+  const t = (u - u0) / h;
+  const t2 = t * t;
+  const t3 = t2 * t;
+  return (2 * t3 - 3 * t2 + 1) * y0 + (t3 - 2 * t2 + t) * h * m[i - 1] + (-2 * t3 + 3 * t2) * y1 + (t3 - t2) * h * m[i];
+}
+
+function fxOverdriveDrive(value) {
+  const v = Math.max(0, Math.min(1000, value || 0));
+  return v > 0 ? Math.pow(2, (6 * v) / 1000) : 0;
+}
+
+let overdriveCurve = null;
+function fxOverdriveCurve() {
+  if (!overdriveCurve) {
+    overdriveCurve = new Float32Array(OVERDRIVE_CURVE_LENGTH);
+    const half = (OVERDRIVE_CURVE_LENGTH - 1) / 2;
+    for (let i = 0; i < OVERDRIVE_CURVE_LENGTH; i++) overdriveCurve[i] = fxOverdriveShape(((i - half) / half) * OVERDRIVE_RANGE);
+  }
+  return overdriveCurve;
+}
+
+// Pad and track pan: the channel on the pan side keeps its level, the other one is scaled by 1 - |pan|
+function fxPanGains(value) {
+  const v = Math.max(-1, Math.min(1, (value || 0) / 1000));
+  return { left: v > 0 ? 1 - v : 1, right: v < 0 ? 1 + v : 1 };
+}
+
+// Level in thousandths of dB; -96 dB and below is silence
+function fxLevel(milliDb) {
+  const db = (milliDb || 0) / 1000;
+  return db <= -96 ? 0 : Math.pow(10, db / 20);
+}
+
+// All sends, pad and track, delay and reverb: (percent - 100) x 0.4 dB, 0 is silence
+function fxSendGain(value) {
+  if (!value || value <= 0) return 0;
+  return Math.pow(10, 2 * (Math.min(1000, value) / 1000 - 1));
+}
 
 // Note values of the delay time knob in quarter notes: 1/64 1/32 1/16 1/8T 1/16D 1/8 1/4T 1/8D 1/4 1/2T 1/2 1 bar
 const DELAY_NOTE_QUARTERS = [1 / 16, 1 / 8, 1 / 4, 1 / 3, 3 / 8, 1 / 2, 2 / 3, 3 / 4, 1, 4 / 3, 2, 4];
 // Free delay time: 4 ms per unit, independent of the tempo
 const DELAY_SECONDS_PER_UNIT = 0.004;
-// First echo at delay send 100 %, feedback 30 %, filter off: 4.5 dB above the dry sound
-const DELAY_ECHO_GAIN = Math.pow(10, 4.5 / 20);
-// APPROX: feedback factor per echo = value / 1000, measured at 300 only; capped below 1 to stay stable
+// Feedback is the amplitude factor per echo (per round trip with Ping Pong), value / 1000.
+// Capped below 1 so the loop stays stable at 100 %.
 const DELAY_FEEDBACK_MAX = 0.98;
+
+function fxDelaySeconds(delay, tempo) {
+  if (delay.dealybeatsync) {
+    const quarters = DELAY_NOTE_QUARTERS[Math.max(0, Math.min(DELAY_NOTE_QUARTERS.length - 1, delay.delaymustime ?? 8))];
+    return (60 / (tempo || FX_BUILDER_TEMPO)) * quarters;
+  }
+  return Math.max(0.001, (delay.delay ?? 0) * DELAY_SECONDS_PER_UNIT);
+}
+
+// Delay filter: band pass with unity gain at cutoffFx, band width 0.5 x 2^(4 x Width / 1000) octaves.
+// Returned as center frequency and the quality of a band pass of that width at the device rate.
+function fxDelayBand(cutoffFx, width) {
+  const frequency = fxFrequency(Math.max(0, Math.min(1000, cutoffFx ?? 1000)));
+  const octaves = 0.5 * Math.pow(2, (4 * Math.max(0, Math.min(1000, width ?? 1000))) / 1000);
+  const w0 = (2 * Math.PI * Math.min(frequency, FX_DEVICE_RATE * 0.49)) / FX_DEVICE_RATE;
+  const q = 1 / (2 * Math.sinh((Math.LN2 / 2) * octaves * (w0 / Math.sin(w0))));
+  return { frequency, octaves, q };
+}
 
 // Reverb decay time (-60 dB) in seconds at Decay 0, 25, 50, 75, 100 %
 const REVERB_DECAY_POINTS = [[0, 0.6], [250, 1.6], [500, 2.5], [750, 5.1], [1000, 25]];
@@ -29,17 +163,16 @@ const REVERB_DECAY_POINTS = [[0, 0.6], [250, 1.6], [500, 2.5], [750, 5.1], [1000
 const REVERB_PEAK_POINTS = [[0, 0.085], [500, 0.2], [750, 0.29], [1000, 0.29]];
 // Pre-delay: 0.4 ms per unit
 const REVERB_PREDELAY_PER_UNIT = 0.0004;
-// Wet energy at reverb send 100 % relative to the dry sound
+// APPROX: wet energy at reverb send 100 % relative to the dry sound
 const REVERB_WET_ENERGY = Math.pow(10, 4.7 / 10);
-// Decay of the high band (6 to 20 kHz) relative to the low band: Damping 0 equal, 50 % 1.5 s against 2.5 s.
-// APPROX: the value at 100 % is extrapolated, the measurement at Damping 100 % is not confirmed.
-const REVERB_DAMPING_POINTS = [[0, 1], [500, 0.6], [1000, 0.2]];
+// Decay of the high band (6 to 20 kHz) relative to the low band: Damping 0 equal, 50 % 1.5 s against 2.5 s,
+// 100 % 116 dB against 90 dB within 0.9 s
+const REVERB_DAMPING_POINTS = [[0, 1], [500, 0.6], [1000, 0.78]];
+// Decay time of the low band at Damping 100 %, like Decay 0 %. From Damping 50 % on the low band moves
+// towards it on a log scale. APPROX: measured at Damping 0, 50 and 100 % only
+const REVERB_DAMPING_FULL = 0.6;
 const REVERB_CROSSOVER_HZ = 6000;
 const REVERB_MAX_SECONDS = 26;
-
-// Wet level of the pad reverb send at 25, 50, 75, 100 % in dB relative to 100 %.
-// APPROX: the delay send and the track sends use the same curve (measured for the pad reverb send only).
-const SEND_DB_POINTS = [[250, -27.9], [500, -18.1], [750, -8.4], [1000, 0]];
 
 // Linear interpolation over [x, y] points, extended linearly beyond the ends
 function fxInterp(points, x) {
@@ -50,46 +183,32 @@ function fxInterp(points, x) {
   return y0 + ((x - x0) * (y1 - y0)) / (x1 - x0);
 }
 
-function fxSendGain(value) {
-  if (!value || value <= 0) return 0;
-  return Math.pow(10, fxInterp(SEND_DB_POINTS, Math.min(1000, value)) / 20);
-}
-
 // Decay rises steeply above 75 %, so the time is interpolated on a log scale
 function fxReverbDecaySeconds(decay) {
   const logPoints = REVERB_DECAY_POINTS.map(([x, y]) => [x, Math.log(y)]);
   return Math.exp(fxInterp(logPoints, Math.max(0, Math.min(1000, decay))));
 }
 
-function fxDelaySeconds(delay, tempo) {
-  if (delay.dealybeatsync) {
-    const quarters = DELAY_NOTE_QUARTERS[Math.max(0, Math.min(DELAY_NOTE_QUARTERS.length - 1, delay.delaymustime ?? 8))];
-    return (60 / (tempo || FX_BUILDER_TEMPO)) * quarters;
-  }
-  return Math.max(0.001, (delay.delay ?? 0) * DELAY_SECONDS_PER_UNIT);
-}
-
-// Delay filter: Cutoff 0 = 20 Hz to 1000 = 20.4 kHz, logarithmic. The Width knob acts like the band width:
-// at 1000 and full cutoff the echo equals a switched-off filter, at 0 mainly frequencies above 4 kHz remain.
-// APPROX: modelled as a band from cutoff / 2^octaves to cutoff, 2.3 octaves at Width 0, 10 octaves at 1000.
-function fxDelayBand(cutoffFx, width) {
-  const high = 20 * Math.pow(1020, (cutoffFx ?? 1000) / 1000);
-  const octaves = 2.3 + 7.7 * ((width ?? 1000) / 1000);
-  return { low: Math.max(10, high / Math.pow(2, octaves)), high };
+// Decay times of the low and the high band for a Decay and Damping setting
+function fxReverbBands(reverb) {
+  const decay = fxReverbDecaySeconds(reverb.decay ?? 500);
+  const damping = Math.max(0, Math.min(1000, reverb.damping ?? 500));
+  const toFull = Math.max(0, (damping - 500) / 500);
+  const low = Math.exp(Math.log(decay) * (1 - toFull) + Math.log(Math.min(decay, REVERB_DAMPING_FULL)) * toFull);
+  return { low, high: Math.max(0.05, low * fxInterp(REVERB_DAMPING_POINTS, damping)) };
 }
 
 // Stereo impulse response with uncorrelated channels: noise in two bands with their own decay
 function fxReverbImpulse(ctx, reverb) {
   const rate = ctx.sampleRate;
-  const decay = fxReverbDecaySeconds(reverb.decay ?? 500);
-  const highDecay = decay * Math.max(0.05, fxInterp(REVERB_DAMPING_POINTS, Math.max(0, Math.min(1000, reverb.damping ?? 500))));
+  const bands = fxReverbBands(reverb);
   const peak = fxInterp(REVERB_PEAK_POINTS, Math.max(0, Math.min(1000, reverb.decay ?? 500)));
-  const length = Math.ceil(Math.min(REVERB_MAX_SECONDS, peak + decay) * rate);
+  const length = Math.ceil(Math.min(REVERB_MAX_SECONDS, peak + bands.low) * rate);
   const buffer = ctx.createBuffer(2, length, rate);
   const a = Math.exp((-2 * Math.PI * REVERB_CROSSOVER_HZ) / rate);
   // -60 dB after the decay time, as factors per frame
-  const lowStep = Math.exp(-6.9078 / (decay * rate));
-  const highStep = Math.exp(-6.9078 / (highDecay * rate));
+  const lowStep = Math.exp(-6.9078 / (bands.low * rate));
+  const highStep = Math.exp(-6.9078 / (bands.high * rate));
   const peakFrames = Math.max(1, Math.round(peak * rate));
   for (let c = 0; c < 2; c++) {
     const data = buffer.getChannelData(c);
@@ -112,6 +231,67 @@ function fxReverbImpulse(ctx, reverb) {
   return buffer;
 }
 
+// ---------- nodes ----------
+
+// Gain node that carries two channels; a mono input is copied to both
+function fxStereoGain(ctx, value = 1) {
+  const node = ctx.createGain();
+  node.gain.value = value;
+  node.channelCount = 2;
+  node.channelCountMode = "explicit";
+  node.channelInterpretation = "speakers";
+  return node;
+}
+
+// Pan with the device rule; returns { input, output }
+function fxPanner(ctx, value) {
+  const input = fxStereoGain(ctx);
+  const gains = fxPanGains(value);
+  if (gains.left === 1 && gains.right === 1) return { input, output: input };
+  const split = ctx.createChannelSplitter(2);
+  const merge = ctx.createChannelMerger(2);
+  const left = ctx.createGain();
+  const right = ctx.createGain();
+  left.gain.value = gains.left;
+  right.gain.value = gains.right;
+  input.connect(split);
+  split.connect(left, 0);
+  split.connect(right, 1);
+  left.connect(merge, 0, 0);
+  right.connect(merge, 0, 1);
+  return { input, output: merge };
+}
+
+// Filter and overdrive of a pad in this order; returns { input, output }, both the same node when bypassed
+function fxPadChain(ctx, params) {
+  const p = params || {};
+  const input = ctx.createGain();
+  let last = input;
+  const filter = fxPadFilter(p.dualfilcutoff, p.res);
+  if (filter) {
+    const node = ctx.createBiquadFilter();
+    node.type = filter.type;
+    node.frequency.value = Math.min(filter.frequency, ctx.sampleRate / 2 - 1);
+    // Web Audio takes the quality of a low-pass or high-pass in dB
+    node.Q.value = 20 * Math.log10(filter.q);
+    last.connect(node);
+    last = node;
+  }
+  const drive = fxOverdriveDrive(p.overdrive);
+  if (drive) {
+    const pre = ctx.createGain();
+    pre.gain.value = drive / OVERDRIVE_RANGE;
+    const shaper = ctx.createWaveShaper();
+    shaper.curve = fxOverdriveCurve();
+    shaper.oversample = "none";
+    const post = ctx.createGain();
+    post.gain.value = OVERDRIVE_OUTPUT;
+    last.connect(pre).connect(shaper).connect(post);
+    last = post;
+  }
+  return { input, output: last };
+}
+
 const fxEngine = {
   enabled: true,
   bus: null,
@@ -127,59 +307,67 @@ const fxEngine = {
     return this.impulses.get(key);
   },
 
-  // One bus per FX setting; another setting rebuilds it and cuts the tails of the old one
-  busFor(ctx, fx, tempo) {
+  // One bus per FX setting and master level; another setting rebuilds it and cuts the tails of the old one
+  busFor(ctx, fx, tempo, main) {
     const delay = { ...FX_DEFAULTS.delay, ...((fx && fx.delay) || {}) };
     const reverb = { ...FX_DEFAULTS.reverb, ...((fx && fx.reverb) || {}) };
     const seconds = fxDelaySeconds(delay, tempo);
-    const key = JSON.stringify([delay, reverb, seconds]);
+    const key = JSON.stringify([delay, reverb, seconds, main || 0]);
     if (this.bus && this.key === key) return this.bus;
     this.silence();
-    const out = ctx.createGain();
+    const out = fxStereoGain(ctx, fxLevel(main));
     out.connect(audioOut.master);
 
-    // Delay: Ping Pong measured with a pad panned fully left gives echoes after 1, 3, 5, 7 delay times on
-    // the same side, each one feedback factor below the one before. APPROX: a centered pad is not measured.
-    const delayIn = ctx.createGain();
-    const feedback = ctx.createGain();
-    feedback.gain.value = Math.min(DELAY_FEEDBACK_MAX, (delay.feedback ?? 0) / 1000);
-    const echo = ctx.createGain();
-    echo.gain.value = DELAY_ECHO_GAIN;
-    const sum = ctx.createGain();
-    const first = ctx.createDelay(seconds + 0.1);
-    first.delayTime.value = seconds;
-    let filterIn = ctx.createGain();
+    // Delay. With a send of 100 % and feedback 0 the echo has the level of the dry sound. The filter sits
+    // in the loop, so every echo is filtered again (APPROX: the filter was measured on the first echo only).
+    const delayIn = fxStereoGain(ctx);
+    const sum = fxStereoGain(ctx);
+    const feedback = fxStereoGain(ctx, Math.min(DELAY_FEEDBACK_MAX, Math.max(0, (delay.feedback ?? 0) / 1000)));
+    let filterIn = fxStereoGain(ctx);
     let filterOut = filterIn;
     if (delay.filtenable) {
-      // APPROX: the filter sits in the feedback path, so every echo is filtered again
       const band = fxDelayBand(delay.cutoffFx, delay.filtquality);
-      filterIn = ctx.createBiquadFilter();
-      filterIn.type = "lowpass";
-      filterIn.frequency.value = Math.min(band.high, ctx.sampleRate / 2 - 100);
-      filterOut = ctx.createBiquadFilter();
-      filterOut.type = "highpass";
-      filterOut.frequency.value = band.low;
-      filterIn.connect(filterOut);
-    }
-    filterOut.connect(echo);
-    let repeatNode = null;
-    if (delay.delaypingpong) {
-      const repeat = ctx.createDelay(2 * seconds + 0.1);
-      repeat.delayTime.value = 2 * seconds;
-      repeatNode = repeat;
-      delayIn.connect(first).connect(sum).connect(filterIn);
-      filterOut.connect(feedback).connect(repeat).connect(sum);
-    } else {
-      delayIn.connect(sum).connect(first).connect(filterIn);
-      filterOut.connect(feedback).connect(sum);
-    }
-    // A delay node in a feedback cycle may otherwise run in mono; the delay keeps the pad pan
-    for (const node of [delayIn, sum, first, filterIn, filterOut, feedback, echo]) {
+      const node = ctx.createBiquadFilter();
+      node.type = "bandpass";
+      node.frequency.value = Math.min(band.frequency, ctx.sampleRate / 2 - 1);
+      node.Q.value = band.q;
       node.channelCount = 2;
       node.channelCountMode = "explicit";
+      filterIn = node;
+      filterOut = node;
     }
-    if (repeatNode) { repeatNode.channelCount = 2; repeatNode.channelCountMode = "explicit"; }
-    echo.connect(out);
+    sum.connect(filterIn);
+    filterOut.connect(out);
+    if (delay.delaypingpong) {
+      // Ping Pong: the left channel echoes after 1, 3, 5 delay times, the right one after 2, 4, 6; the
+      // feedback applies once per round trip. A pad panned fully left echoes on the left only, a centered
+      // pad alternates left and right, each echo at the level of the dry channel.
+      const split = ctx.createChannelSplitter(2);
+      const merge = ctx.createChannelMerger(2);
+      const left = ctx.createDelay(seconds + 0.1);
+      const right = ctx.createDelay(2 * seconds + 0.1);
+      left.delayTime.value = seconds;
+      right.delayTime.value = 2 * seconds;
+      // A delay node without a fixed channel count mixes its content down once its input falls silent
+      for (const node of [left, right]) { node.channelCount = 1; node.channelCountMode = "explicit"; }
+      delayIn.connect(split);
+      split.connect(left, 0).connect(merge, 0, 0);
+      split.connect(right, 1).connect(merge, 0, 1);
+      merge.connect(sum);
+      const loop = ctx.createDelay(2 * seconds + 0.1);
+      loop.delayTime.value = 2 * seconds;
+      loop.channelCount = 2;
+      loop.channelCountMode = "explicit";
+      filterOut.connect(feedback).connect(loop).connect(sum);
+    } else {
+      // Every echo one delay time after the one before, the pan of the source stays
+      const first = ctx.createDelay(seconds + 0.1);
+      first.delayTime.value = seconds;
+      first.channelCount = 2;
+      first.channelCountMode = "explicit";
+      delayIn.connect(first).connect(sum);
+      filterOut.connect(feedback).connect(first);
+    }
 
     // Reverb: centered, so the send is mixed to mono; the impulse response is wide
     const reverbIn = ctx.createGain();
@@ -206,32 +394,39 @@ const fxEngine = {
     this.key = null;
   },
 
-  // Connects a voice: pad level, pad pan, track level and track pan to the output, and the sends.
-  // The pad send is taken before the track level, the track send after it; both add up. The pad pan
-  // applies to the delay, not to the reverb. ctxInfo: { fx, tempo, mix } (mix of the project mixer or null).
+  // Connects a voice: pad filter and overdrive, pad level, pad pan, track level, track pan and master
+  // level to the output, and the sends. The sends are fed after filter and overdrive. The pad send is
+  // taken before the track level, the track send after it; both add up. The pad pan applies to the
+  // delay, not to the reverb. ctxInfo: { fx, tempo, mix, main } (mix of the project mixer or null,
+  // main the master level of the project in thousandths of dB).
+  // APPROX: the pad level is applied after the overdrive; its place in the chain was not measured.
   // Mute of the mixer is not applied, so a muted track can still be edited and heard here.
   connectVoice(ctx, node, params, velocityGain, ctxInfo) {
     const p = params || {};
     const info = ctxInfo || {};
     const mix = info.mix || {};
+    const chain = fxPadChain(ctx, p);
     const padGain = ctx.createGain();
-    padGain.gain.value = Math.pow(10, (p.gaindb || 0) / 1000 / 20) * (velocityGain ?? 1);
-    const padPan = ctx.createStereoPanner();
-    padPan.pan.value = Math.max(-1, Math.min(1, (p.panpos || 0) / 1000));
+    padGain.gain.value = fxLevel(p.gaindb) * (velocityGain ?? 1);
+    const padPan = fxPanner(ctx, p.panpos);
     const trackGain = ctx.createGain();
-    trackGain.gain.value = Math.pow(10, (mix.trkgain || 0) / 1000 / 20);
-    const trackPan = ctx.createStereoPanner();
-    trackPan.pan.value = Math.max(-1, Math.min(1, (mix.trkpan || 0) / 1000));
-    node.connect(padGain).connect(padPan).connect(trackGain).connect(trackPan).connect(audioOut.master);
+    trackGain.gain.value = fxLevel(mix.trkgain);
+    const trackPan = fxPanner(ctx, mix.trkpan);
+    const mainGain = ctx.createGain();
+    mainGain.gain.value = fxLevel(info.main);
+    node.connect(chain.input);
+    chain.output.connect(padGain).connect(padPan.input);
+    padPan.output.connect(trackGain).connect(trackPan.input);
+    trackPan.output.connect(mainGain).connect(audioOut.master);
     if (!this.enabled) return;
     const sends = [
-      [padPan, p.fx1send, "delayIn"],
+      [padPan.output, p.fx1send, "delayIn"],
       [padGain, p.fx2send, "reverbIn"],
       [trackGain, mix.trkfx1send, "delayIn"],
       [trackGain, mix.trkfx2send, "reverbIn"],
     ].filter(([, value]) => value > 0);
     if (!sends.length) return;
-    const bus = this.busFor(ctx, info.fx, info.tempo);
+    const bus = this.busFor(ctx, info.fx, info.tempo, info.main);
     for (const [from, value, to] of sends) {
       const send = ctx.createGain();
       send.gain.value = fxSendGain(value);
@@ -255,7 +450,7 @@ const FX_CONTROLS = {
     { key: "delaypingpong", label: "Ping Pong", kind: "toggle" },
     { key: "filtenable", label: "Filter", kind: "toggle" },
     { key: "cutoffFx", label: "Cutoff", kind: "number", min: 0, max: 100, scale: 10, step: 0.1, unit: "%", when: ["filtenable", 1],
-      info: (v) => { const hz = 20 * Math.pow(1020, v / 1000); return hz >= 1000 ? `${(hz / 1000).toFixed(1)} kHz` : `${Math.round(hz)} Hz`; } },
+      info: (v) => { const hz = fxFrequency(v); return hz >= 1000 ? `${(hz / 1000).toFixed(1)} kHz` : `${Math.round(hz)} Hz`; } },
     { key: "filtquality", label: "Width", kind: "number", min: 0, max: 100, scale: 10, step: 0.1, unit: "%", when: ["filtenable", 1] },
   ],
   reverb: [

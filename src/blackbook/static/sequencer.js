@@ -77,11 +77,11 @@ function midiOptions(value) {
   return select;
 }
 
-// Master FX, playback tempo and mixer values of a project track for fxEngine
+// Master FX, playback tempo, master level and mixer values of a project track for fxEngine
 function projectFxContext(track) {
   const fx = proj.data && proj.data.fx;
   // A project without FX cells plays with the settings of Build
-  return { fx: fx && (fx.delay || fx.reverb) ? fx : builderFx(), tempo: proj.tempo, mix: track ? track.mix : null };
+  return { fx: fx && (fx.delay || fx.reverb) ? fx : builderFx(), tempo: proj.tempo, mix: track ? track.mix : null, main: (proj.data && proj.data.maingain) || 0 };
 }
 
 function currentTrack() { return proj.data ? proj.data.tracks[proj.track] : null; }

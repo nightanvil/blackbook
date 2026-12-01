@@ -189,12 +189,13 @@ def master_fx(text: str, track: Track) -> dict | None:
 
 
 def read_project(text: str) -> dict:
-    """Tempo, swing, master effects and the instrument tracks with mixer values and sequences."""
-    result: dict = {"tempo": 120, "swing": 50, "fx": None, "tracks": []}
+    """Tempo, swing, master level, master effects and the instrument tracks with mixer values and sequences."""
+    result: dict = {"tempo": 120, "swing": 50, "maingain": 0, "fx": None, "tracks": []}
     for track in tracks(text):
         if track.type == "mastrack":
             result["tempo"] = _int(track.attrs, "globtempo", 120)
             result["swing"] = _int(track.attrs, "swing", 50)
+            result["maingain"] = _int(track.attrs, "maingain", 0)
             result["fx"] = master_fx(text, track)
             continue
         body = text[track.start:track.end]
