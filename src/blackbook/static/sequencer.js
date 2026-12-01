@@ -41,7 +41,8 @@ const proj = {
   data: null,
   track: null, // index into data.tracks
   slot: 0,
-  selected: null, // the selected event object
+  selected: null, // the note selected last, shown in the velocity lane
+  sel: new Set(), // all selected notes
   dirty: false,
   tempo: 120,
   swing: 50,
@@ -166,7 +167,7 @@ function historyGo(delta) {
     if (!state.pads[state.selectedPad]) state.selectedPad = PAD_SLOTS.find((x) => state.pads[x]) ?? 0;
     builderRenderPads();
   }
-  Object.assign(proj, { selected: null, euclid: null, human: null });
+  Object.assign(proj, { selected: null, sel: new Set(), euclid: null, human: null });
   proj.dirty = proj.history[pos] !== proj.initialState;
   renderProjectHead();
   renderTracks();
@@ -460,7 +461,7 @@ async function showProject(name) {
   }
   const sameProject = proj.name === name;
   const keepTrack = sameProject ? proj.track : null;
-  Object.assign(proj, { name, data, dirty: false, selected: null, euclid: null, human: null, tempo: data.tempo, swing: data.swing });
+  Object.assign(proj, { name, data, dirty: false, selected: null, sel: new Set(), euclid: null, human: null, tempo: data.tempo, swing: data.swing });
   proj.fxOrig = JSON.stringify(data.fx);
   data.tracks.forEach((t) => { t.mixOrig = JSON.stringify(t.mix); });
   if (!sameProject || !proj.tab) proj.tab = "seq";
@@ -765,7 +766,7 @@ function selectTrack(i) {
   if (proj.padsOpen) closePads();
   proj.euclid = null;
   proj.track = i;
-  proj.selected = null;
+  selectOnly(null);
   proj.slot = playSlot(currentTrack());
   renderTracks();
   renderProjectBody();
@@ -776,7 +777,7 @@ function selectSlot(slot) {
   if (proj.human) closeHumanize(true);
   proj.slot = slot;
   currentTrack().playSlot = slot;
-  proj.selected = null;
+  selectOnly(null);
   // A single track starts the new sequence at once; in project play it takes over at the end of the
   // running pass, as a sequence launched on the device waits for its quant
   if (seqPlayer.playing && !seqPlayer.project) seqPlayer.restart();
@@ -1160,7 +1161,9 @@ function stepGrid(track, seq) {
   proj.rows = rows;
   const grid = el("div", { class: "seq-grid" + (piano ? " piano" : ""), style: `grid-template-columns: 270px repeat(${steps}, 26px)` });
   // Step numbers
-  grid.append(el("div", { class: "seq-corner", style: "grid-row:1;grid-column:1" }));
+  grid.append(el("div", { class: "seq-corner", style: "grid-row:1;grid-column:1" },
+    el("button", { class: "seq-shift", title: "Move all notes of this sequence 1 offset (10 ticks) earlier", onclick: () => shiftAll(-OFFSET_UNIT) }, "<"),
+    el("button", { class: "seq-shift", title: "Move all notes of this sequence 1 offset (10 ticks) later", onclick: () => shiftAll(OFFSET_UNIT) }, ">")));
   for (let s = 0; s < steps; s++) {
     grid.append(el("div", { class: "seq-num" + (s % 4 === 0 ? " beat" : ""), style: `grid-row:1;grid-column:${s + 2}` }, s % 4 === 0 ? String(s + 1) : ""));
   }
@@ -1184,7 +1187,7 @@ function stepGrid(track, seq) {
     grid.append(el("div", { class: "seq-pad" + (info.filled ? "" : " empty") + (info.black ? " black" : "") + (audible ? "" : " muted") + (proj.euclid && proj.euclid.chan === slot ? " euclid" : "") + (proj.human && proj.human.chan === slot ? " human" : ""), style: `grid-row:${row};grid-column:1`, title: info.title,
       onclick: () => {
         proj.lane = slot;
-        if (proj.selected && evKey(proj.selected) !== slot) proj.selected = null;
+        if (proj.selected && evKey(proj.selected) !== slot) selectOnly(null);
         if (info.sounds) auditionRow(slot, 100);
         renderSequencer();
       },
@@ -1213,7 +1216,7 @@ function stepGrid(track, seq) {
       const offTicks = ev.strtks - ev.step * TICKS;
       const width = ev.lencount === 0 ? Math.max(6, (ev.lentks / TICKS) * CELL_PITCH - 2) : null;
       const node = el("div", {
-        class: "seq-ev" + (ev === proj.selected ? " selected" : "") + (ev.prob < 100 ? " prob" : ""),
+        class: "seq-ev" + (proj.sel.has(ev) ? " selected" : "") + (ev.prob < 100 ? " prob" : ""),
         style: `grid-row:${r + 2};grid-column:${ev.step + 2} / span ${span};opacity:${0.35 + 0.65 * vel / 127};transform:translateX(${(offTicks / TICKS) * CELL_PITCH}px)` + (width ? `;width:${width}px` : ""),
         title: `${rowLabel(evKey(ev))}, step ${ev.step + 1}, velocity ${vel}, prob ${ev.prob < 100 ? ev.prob + "%" : "always"}, offset ${Math.round(offTicks / OFFSET_UNIT)}, length ${ev.lencount || ev.lentks + " ticks"}. Drag to move, drag the right edge to change the length.`,
       });
@@ -1223,6 +1226,7 @@ function stepGrid(track, seq) {
         if (ev.lencount > 0 && e.clientX > box.right - 7) resizeEvent(e, ev, node, steps, seq);
         else dragEvent(e, ev, node, steps, seq);
       });
+      node.evRef = ev;
       grid.append(node);
     }
   }
@@ -1244,8 +1248,8 @@ function stepGrid(track, seq) {
       el("span", { class: "muted hint-small" }, `Offset ${low / OFFSET_UNIT} to +${high / OFFSET_UNIT} as on the device (10 ticks each, a step has ${TICKS}).` + (seq && seq.snap ? " Snap off allows -48, half a step, as with notes recorded on the device." : ""))),
     el("div", { class: "seq-grid-wrap" }, grid, velocityLane(seq, steps)),
     el("p", { class: "muted hint-small" }, piano
-      ? "Piano roll: one row per note, highest on top; C2 (note 36) plays slice 1, every note up the next slice. Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it in time or to another note, drag its right edge to change its length. Right-click a note name for row tools, ⋯ for sequence tools. Space plays and stops. Playback runs each slice through the grain engine with the Shredder's settings; Launch Gate ends a slice with the note, Trigger and Toggle play it to its end, Poly Mono cuts the slice before. Changes in the Shredder tab are heard while it plays."
-      : "Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it, drag its right edge to change its length. Right-click a pad name for row tools, ⋯ for sequence tools. Space plays and stops. Playback follows step length, velocity, probability, offset and the pad's level, pitch, pan, start and length; swing and choke groups are approximated, effects are heard on the device only."));
+      ? "Piano roll: one row per note, highest on top; C2 (note 36) plays slice 1, every note up the next slice. Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it in time or to another note, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > move all notes by one offset. Right-click a note name for row tools, ⋯ for sequence tools. Space plays and stops. Playback runs each slice through the grain engine with the Shredder's settings; Launch Gate ends a slice with the note, Trigger and Toggle play it to its end, Poly Mono cuts the slice before. Changes in the Shredder tab are heard while it plays."
+      : "Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > move all notes by one offset. Right-click a pad name for row tools, ⋯ for sequence tools. Space plays and stops. Playback follows step length, velocity, probability, offset and the pad's level, pitch, pan, start and length; swing and choke groups are approximated, effects are heard on the device only."));
 }
 
 // ---------- painting, velocity lane, tools ----------
@@ -1266,6 +1270,7 @@ function paint(down, grid, steps) {
   if (down.button !== 0 && down.button !== 2) return;
   down.preventDefault();
   down.stopPropagation();
+  if (down.button === 0 && down.shiftKey) { marquee(down, grid, steps); return; }
   const erase = down.button === 2;
   const seq = currentSeq(true);
   const done = new Set();
@@ -1281,7 +1286,8 @@ function paint(down, grid, steps) {
     if (erase) {
       if (!here.length) return;
       seq.events = seq.events.filter((ev) => !here.includes(ev));
-      if (here.includes(proj.selected)) proj.selected = null;
+      for (const ev of here) proj.sel.delete(ev);
+      if (here.includes(proj.selected)) selectOnly(null);
       changed = true;
       renderSequencer();
     } else if (!here.length) {
@@ -1372,7 +1378,7 @@ function showMenu(ev, items) {
 function editEvents(fn) {
   const seq = currentSeq(true);
   fn(seq, gridSteps(seq));
-  proj.selected = null;
+  selectOnly(null);
   markDirty(seq);
   renderSequencer();
 }
@@ -1495,7 +1501,7 @@ function addEvent(chan, step, quiet = false) {
   const length = isPiano(currentTrack()) && last && last.lencount > 0 ? last.lencount : 1;
   const ev = newEvent(chan, step, last ? (last.velocity ?? 100) : 100, length);
   seq.events.push(ev);
-  proj.selected = ev;
+  selectOnly(ev);
   proj.lane = chan;
   markDirty(seq);
   if (!seqPlayer.playing && !quiet) auditionRow(chan, ev.velocity);
@@ -1519,7 +1525,7 @@ function resizeEvent(down, ev, node, steps, seq) {
   const up = () => {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
-    proj.selected = ev;
+    focusEvent(ev);
     if (changed) markDirty(seq);
     renderSequencer();
   };
@@ -1527,12 +1533,21 @@ function resizeEvent(down, ev, node, steps, seq) {
   window.addEventListener("pointerup", up);
 }
 
+// Drag a note: in time and to another row. A selected note takes the other selected notes with it.
+// A click without moving selects it; with Ctrl or Shift it joins or leaves the selection.
 function dragEvent(down, ev, node, steps, seq) {
   if (down.button !== 0) return;
   down.stopPropagation();
-  const startTicks = ev.strtks;
   const rows = proj.rows || [];
-  const startRow = rows.findIndex((row) => row.key === evKey(ev));
+  const rowOf = (e) => rows.findIndex((row) => row.key === evKey(e));
+  const group = proj.sel.has(ev) && proj.sel.size > 1 ? selEvents(seq) : [ev];
+  const start = group.map((e) => ({ e, ticks: e.strtks, row: rowOf(e) }));
+  const maxAbs = (steps - 1) * TICKS + offsetLimits(seq)[1];
+  const lowTicks = Math.min(...start.map((x) => x.ticks));
+  const highTicks = Math.max(...start.map((x) => x.ticks));
+  const lowRow = Math.min(...start.map((x) => x.row));
+  const highRow = Math.max(...start.map((x) => x.row));
+  const nodes = new Map([...document.querySelectorAll("#proj-seq .seq-ev")].map((n) => [n.evRef, n]));
   let moved = false;
   const move = (e) => {
     const dx = e.clientX - down.clientX;
@@ -1540,26 +1555,210 @@ function dragEvent(down, ev, node, steps, seq) {
     if (!moved && Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
     moved = true;
     const grid = NUDGE[proj.nudge].ticks;
-    const delta = Math.round(((dx / CELL_PITCH) * TICKS) / grid) * grid;
-    placeEvent(ev, startTicks + delta, steps, seq);
-    const row = Math.max(0, Math.min(rows.length - 1, startRow + Math.round(dy / ROW_PITCH)));
-    setEvKey(ev, rows[row].key);
-    const span = Math.max(1, Math.min(ev.lencount || 1, steps - ev.step));
-    node.style.gridRow = String(row + 2);
-    node.style.gridColumn = `${ev.step + 2} / span ${span}`;
-    node.style.transform = `translateX(${((ev.strtks - ev.step * TICKS) / TICKS) * CELL_PITCH}px)`;
+    const delta = Math.max(-lowTicks, Math.min(maxAbs - highTicks, Math.round(((dx / CELL_PITCH) * TICKS) / grid) * grid));
+    const dRow = Math.max(-lowRow, Math.min(rows.length - 1 - highRow, Math.round(dy / ROW_PITCH)));
+    for (const x of start) {
+      placeEvent(x.e, x.ticks + delta, steps, seq);
+      if (x.row >= 0) setEvKey(x.e, rows[x.row + dRow].key);
+      const n = nodes.get(x.e) || (x.e === ev ? node : null);
+      if (!n) continue;
+      const span = Math.max(1, Math.min(x.e.lencount || 1, steps - x.e.step));
+      n.style.gridRow = String(x.row + dRow + 2);
+      n.style.gridColumn = `${x.e.step + 2} / span ${span}`;
+      n.style.transform = `translateX(${((x.e.strtks - x.e.step * TICKS) / TICKS) * CELL_PITCH}px)`;
+    }
   };
   const up = () => {
     window.removeEventListener("pointermove", move);
     window.removeEventListener("pointerup", up);
-    if (!moved) { clickEvent(ev); return; }
-    proj.selected = ev;
+    if (!moved) { clickEvent(ev, down.ctrlKey || down.metaKey || down.shiftKey); return; }
+    focusEvent(ev);
     markDirty(seq);
     renderSequencer();
   };
   window.addEventListener("pointermove", move);
   window.addEventListener("pointerup", up);
 }
+
+// ---------- selection of several notes, moving, copy and paste ----------
+
+function selectOnly(ev) {
+  proj.sel = new Set(ev ? [ev] : []);
+  proj.selected = ev || null;
+}
+
+// Makes ev the note of the velocity lane; a note outside the selection becomes the only one selected
+function focusEvent(ev) {
+  if (proj.sel.has(ev)) proj.selected = ev;
+  else selectOnly(ev);
+}
+
+function selEvents(seq) { return seq ? seq.events.filter((e) => proj.sel.has(e)) : []; }
+
+// Shift+drag over the grid: a rectangle that selects the notes whose start lies in it
+function marquee(down, grid, steps) {
+  const seq = currentSeq();
+  const box = el("div", { class: "seq-marquee" });
+  document.body.append(box);
+  const base = new Set(down.ctrlKey || down.metaKey ? proj.sel : []);
+  const startCell = cellAt(grid, down.clientX, down.clientY, steps);
+  const rowIndex = (key) => (proj.rows || []).findIndex((r) => r.key === key);
+  const at = (e) => {
+    const x0 = Math.min(down.clientX, e.clientX);
+    const y0 = Math.min(down.clientY, e.clientY);
+    Object.assign(box.style, { left: `${x0}px`, top: `${y0}px`, width: `${Math.abs(e.clientX - down.clientX)}px`, height: `${Math.abs(e.clientY - down.clientY)}px` });
+    const first = grid.querySelector(".seq-cell").getBoundingClientRect();
+    const clampStep = (x) => Math.max(0, Math.min(steps - 1, Math.floor((x - first.left) / CELL_PITCH)));
+    const clampRow = (y) => Math.max(0, Math.min((proj.rows || []).length - 1, Math.floor((y - first.top) / ROW_PITCH)));
+    const s0 = clampStep(Math.min(down.clientX, e.clientX));
+    const s1 = clampStep(Math.max(down.clientX, e.clientX));
+    const r0 = clampRow(Math.min(down.clientY, e.clientY));
+    const r1 = clampRow(Math.max(down.clientY, e.clientY));
+    proj.sel = new Set(base);
+    for (const ev of seq ? seq.events : []) {
+      const r = rowIndex(evKey(ev));
+      if (ev.step >= s0 && ev.step <= s1 && r >= r0 && r <= r1) proj.sel.add(ev);
+    }
+    grid.querySelectorAll(".seq-ev").forEach((n) => n.classList.toggle("selected", proj.sel.has(n.evRef)));
+  };
+  if (startCell) at(down);
+  const up = () => {
+    window.removeEventListener("pointermove", at);
+    window.removeEventListener("pointerup", up);
+    box.remove();
+    const evs = selEvents(seq);
+    proj.selected = evs.includes(proj.selected) ? proj.selected : evs[0] || null;
+    if (proj.selected) proj.lane = evKey(proj.selected);
+    renderSequencer();
+  };
+  window.addEventListener("pointermove", at);
+  window.addEventListener("pointerup", up);
+}
+
+// Moves notes by ticks, all or none: a note cannot go before step 1 or past the last offset of the last step
+function moveEvents(events, delta) {
+  const seq = currentSeq();
+  if (!seq || !events.length) return false;
+  const steps = gridSteps(seq);
+  const maxAbs = (steps - 1) * TICKS + offsetLimits(seq)[1];
+  const blocked = events.find((e) => e.strtks + delta < 0 || e.strtks + delta > maxAbs);
+  if (blocked) {
+    toast(delta < 0
+      ? `A note on step ${blocked.step + 1} cannot move earlier: step 1 has no negative offset.`
+      : `A note on step ${blocked.step + 1} cannot move later: the offset of the last step ends at +${offsetLimits(seq)[1] / OFFSET_UNIT}.`, true);
+    return false;
+  }
+  for (const e of events) placeEvent(e, e.strtks + delta, steps, seq);
+  markDirty(seq);
+  renderSequencer();
+  return true;
+}
+
+function shiftAll(delta) {
+  const seq = currentSeq();
+  if (!seq) return;
+  moveEvents(visible(seq.events, gridSteps(seq)), delta);
+}
+
+function removeSelected() {
+  const seq = currentSeq();
+  const evs = selEvents(seq);
+  if (!evs.length) return;
+  seq.events = seq.events.filter((e) => !proj.sel.has(e));
+  selectOnly(null);
+  markDirty(seq);
+  renderSequencer();
+}
+
+const BEAT_STEPS = 4;
+function noteEnd(e) { return e.step + Math.max(1, e.lencount || 1); }
+
+// The copied notes with all their values; they paste into any sequence of a track with the same kind of rows
+function copySelected(cut) {
+  const seq = currentSeq();
+  const evs = selEvents(seq);
+  if (!evs.length) return;
+  proj.noteClip = { piano: isPiano(currentTrack()), events: evs.map((e) => ({ ...e, extra: { ...e.extra } })) };
+  if (cut) removeSelected();
+  toast(`${evs.length} ${evs.length > 1 ? "notes" : "note"} ${cut ? "cut" : "copied"}`);
+}
+
+// Paste: with notes selected right after them, on the next beat; without a selection at the copied
+// positions. Notes on the same row and step are replaced, notes past the last step are left out.
+function pasteNotes() {
+  const clip = proj.noteClip;
+  if (!clip) return;
+  const track = currentTrack();
+  if (clip.piano !== isPiano(track)) {
+    toast(clip.piano ? "These notes come from a piano roll and do not fit the pads of this track." : "These notes come from pads and do not fit the piano roll of this track.", true);
+    return;
+  }
+  const seq = currentSeq(true);
+  const steps = gridSteps(seq);
+  const sel = selEvents(seq);
+  let shift = 0;
+  if (sel.length) {
+    const end = Math.max(...sel.map(noteEnd));
+    const first = Math.min(...clip.events.map((e) => e.step));
+    shift = Math.ceil(end / BEAT_STEPS) * BEAT_STEPS - Math.floor(first / BEAT_STEPS) * BEAT_STEPS;
+  }
+  const fresh = [];
+  for (const e of clip.events) {
+    const copy = { ...e, extra: { ...e.extra } };
+    if (e.step + shift >= steps) continue;
+    copy.step = e.step + shift;
+    copy.strtks = e.strtks + shift * TICKS;
+    fresh.push(copy);
+  }
+  const left = clip.events.length - fresh.length;
+  if (!fresh.length) { toast("The notes would lie past the last step.", true); return; }
+  const taken = new Set(fresh.map((e) => `${evKey(e)}:${e.step}`));
+  seq.events = seq.events.filter((e) => !taken.has(`${evKey(e)}:${e.step}`)).concat(fresh);
+  proj.sel = new Set(fresh);
+  proj.selected = fresh[0];
+  proj.lane = evKey(fresh[0]);
+  markDirty(seq);
+  renderSequencer();
+  if (left) toast(`${left} ${left > 1 ? "notes lie" : "note lies"} past the last step and ${left > 1 ? "were" : "was"} left out.`);
+}
+
+// Keys of the note grid: arrows move the selection by one offset (Shift: one step), Ctrl+A selects all,
+// Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste, Delete removes
+document.addEventListener("keydown", (ev) => {
+  if (!proj.data || proj.tab !== "seq" || ev.altKey || document.querySelector("dialog[open]")) return;
+  if (!document.getElementById("view-projects").classList.contains("active")) return;
+  if (["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName) || ev.target.isContentEditable) return;
+  const track = currentTrack();
+  if (!seqEditable(track) || proj.euclid || proj.human) return;
+  const seq = currentSeq();
+  const ctrl = ev.ctrlKey || ev.metaKey;
+  const key = ev.key.toLowerCase();
+  if ((ev.key === "ArrowLeft" || ev.key === "ArrowRight") && !ctrl) {
+    const evs = selEvents(seq);
+    if (!evs.length) return;
+    ev.preventDefault();
+    const dir = ev.key === "ArrowLeft" ? -1 : 1;
+    moveEvents(evs, dir * (ev.shiftKey ? TICKS : OFFSET_UNIT));
+  } else if ((ev.key === "Delete" || ev.key === "Backspace") && !ctrl) {
+    if (!selEvents(seq).length) return;
+    ev.preventDefault();
+    removeSelected();
+  } else if (ctrl && key === "a") {
+    if (!seq) return;
+    ev.preventDefault();
+    proj.sel = new Set(visible(seq.events, gridSteps(seq)));
+    proj.selected = selEvents(seq)[0] || null;
+    renderSequencer();
+  } else if (ctrl && (key === "c" || key === "x")) {
+    if (!selEvents(seq).length) return;
+    ev.preventDefault();
+    copySelected(key === "x");
+  } else if (ctrl && key === "v") {
+    if (!proj.noteClip) return;
+    ev.preventDefault();
+    pasteNotes();
+  }
+});
 
 // Euclidean rhythm: hits spread as evenly as possible over length steps, shifted by rotate
 function euclidPattern(hits, length, rotate) {
@@ -1585,7 +1784,7 @@ function openEuclid(chan) {
   const steps = gridSteps(seq);
   const existing = seq.events.filter((e) => inRow(e, chan, steps));
   const key = `${proj.name}:${proj.track}:${proj.slot}:${chan}`;
-  proj.selected = null;
+  selectOnly(null);
   const remembered = euclidMemory.get(key);
   proj.euclid = {
     key,
@@ -1612,7 +1811,7 @@ function applyEuclid() {
     if (!pattern[s % eu.length]) continue;
     seq.events.push(newEvent(eu.chan, s, eu.velocity));
   }
-  proj.selected = null;
+  selectOnly(null);
   markDirty(seq);
   renderSequencer();
 }
@@ -1685,7 +1884,7 @@ function openHumanize(chan) {
   if (proj.euclid) closeEuclid(true);
   if (proj.human && proj.human.chan === chan) { proj.human = null; renderSequencer(); return; }
   const seq = currentSeq(true);
-  proj.selected = null;
+  selectOnly(null);
   proj.human = { chan, before: seq.events.filter((e) => inRow(e, chan, gridSteps(seq))).map((e) => ({ ...e, extra: { ...e.extra } })), touched: false };
   renderSequencer();
 }
@@ -1697,7 +1896,7 @@ function applyHumanize() {
   seq.events = seq.events.filter((e) => !inRow(e, h.chan, gridSteps(seq))).concat(fresh);
   humanize(fresh, seq, gridSteps(seq));
   h.touched = true;
-  proj.selected = null;
+  selectOnly(null);
   markDirty(seq);
   renderSequencer();
 }
@@ -1731,46 +1930,65 @@ function humanizePanel() {
     el("button", { class: "small primary", onclick: () => closeHumanize(true) }, "Done"));
 }
 
-function clickEvent(ev) {
+// Click on a note: select it; a click on the only selected note removes it. With toggle it joins or
+// leaves the selection.
+function clickEvent(ev, toggle = false) {
   const seq = currentSeq();
-  if (proj.selected === ev) {
+  if (toggle) {
+    if (proj.sel.has(ev)) {
+      proj.sel.delete(ev);
+      if (proj.selected === ev) proj.selected = selEvents(seq)[0] || null;
+    } else {
+      proj.sel.add(ev);
+      proj.selected = ev;
+    }
+  } else if (proj.selected === ev && proj.sel.size === 1) {
     seq.events.splice(seq.events.indexOf(ev), 1);
-    proj.selected = null;
+    selectOnly(null);
     markDirty(seq);
   } else {
-    proj.selected = ev;
-    proj.lane = evKey(ev);
+    selectOnly(ev);
   }
+  if (proj.selected) proj.lane = evKey(proj.selected);
   renderSequencer();
 }
 
+// Values of the selected notes; with several notes a field shows a value only when all share it,
+// a change sets it on all of them
 function eventInspector(track, seq) {
-  const ev = proj.selected;
-  if (!ev || !seq || !seq.events.includes(ev)) {
-    return el("div", { class: "seq-inspector muted" }, "Select a note to change velocity, probability, offset and length.");
+  const evs = seq ? selEvents(seq) : [];
+  if (!evs.length) {
+    return el("div", { class: "seq-inspector muted" }, "Select a note to change velocity, probability, offset and length. Ctrl+click or Shift+drag selects several.");
   }
+  const ev = evs[0];
   const update = () => { markDirty(seq); renderSequencer(); };
-  const num = (label, value, min, max, title, apply, fallback) => {
-    const input = el("input", { type: "number", min, max, value, class: "num", title });
+  const common = (get) => { const v = get(evs[0]); return evs.every((e) => get(e) === v) ? v : null; };
+  const num = (label, get, min, max, title, apply, fallback) => {
+    const value = common(get);
+    const input = el("input", { type: "number", min, max, value: value ?? "", placeholder: value == null ? "mixed" : "", class: "num", title });
     Object.assign(input.dataset, { default: String(fallback), resetKey: `note:${label}` });
     input.addEventListener("change", () => {
+      if (input.value === "") return;
       const v = Math.max(min, Math.min(max, Math.round(Number(input.value))));
-      if (Number.isFinite(v)) { apply(v); update(); }
+      if (Number.isFinite(v)) { for (const e of evs) apply(e, v); update(); }
     });
     return el("label", { title }, label + " ", input);
   };
+  const [low, high] = offsetLimits(seq);
+  const offsetOf = (e) => Math.round((e.strtks - e.step * TICKS) / OFFSET_UNIT);
+  const anyFree = evs.some((e) => e.lencount === 0);
   return el("div", { class: "seq-inspector" },
-    el("b", {}, `${rowLabel(evKey(ev))}, step ${ev.step + 1}`),
-    isPiano(track) ? num("Note", ev.pitch, 0, 127, "MIDI note, 36 (C2) is slice 1", (v) => { ev.pitch = v; }, ev.pitch) : null,
-    num("Velocity", ev.velocity ?? 100, 1, 127, "How hard the note plays, 1 to 127", (v) => { ev.velocity = v; }, 100),
-    num("Prob %", ev.prob, 1, 100, "Probability that the note plays each time, 100 is Always", (v) => { ev.prob = v; }, 100),
-    num("Offset", Math.round((ev.strtks - ev.step * TICKS) / OFFSET_UNIT), offsetLimits(seq)[0] / OFFSET_UNIT, offsetLimits(seq)[1] / OFFSET_UNIT, "Offset as the device shows it: -47 to +47, each unit is 10 ticks and a step has 960 ticks. With Snap off down to -48 (half a step).", (v) => {
-      placeEvent(ev, ev.step * TICKS + v * OFFSET_UNIT, gridSteps(seq), seq);
+    el("b", {}, evs.length > 1 ? `${evs.length} notes` : `${rowLabel(evKey(ev))}, step ${ev.step + 1}`),
+    isPiano(track) ? num("Note", (e) => e.pitch, 0, 127, "MIDI note, 36 (C2) is slice 1", (e, v) => { e.pitch = v; }, ev.pitch) : null,
+    num("Velocity", (e) => e.velocity ?? 100, 1, 127, "How hard the note plays, 1 to 127", (e, v) => { e.velocity = v; }, 100),
+    num("Prob %", (e) => e.prob, 1, 100, "Probability that the note plays each time, 100 is Always", (e, v) => { e.prob = v; }, 100),
+    num("Offset", offsetOf, low / OFFSET_UNIT, high / OFFSET_UNIT, "Offset as the device shows it: -47 to +47, each unit is 10 ticks and a step has 960 ticks. With Snap off down to -48 (half a step).", (e, v) => {
+      placeEvent(e, e.step * TICKS + v * OFFSET_UNIT, gridSteps(seq), seq);
     }, 0),
-    ev.lencount === 0
+    evs.length === 1 && anyFree
       ? el("span", { class: "muted", title: "Recorded with Snap off" }, `Length ${ev.lentks} ticks`)
-      : num("Length", ev.lencount, 1, 256, "Length in steps", (v) => { ev.lencount = v; ev.lentks = v * TICKS; }, 1),
-    el("button", { class: "small", onclick: () => { seq.events.splice(seq.events.indexOf(ev), 1); proj.selected = null; update(); } }, "Remove"));
+      : num("Length", (e) => e.lencount, 1, 256, "Length in steps" + (anyFree ? "; notes recorded with Snap off get a length in steps" : ""), (e, v) => { e.lencount = v; e.lentks = v * TICKS; }, 1),
+    el("button", { class: "small", onclick: () => removeSelected() }, "Remove"));
 }
 
 async function saveProject() {

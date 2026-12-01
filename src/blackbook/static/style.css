@@ -599,6 +599,9 @@ button.proj-stat:hover { text-decoration: underline; }
 .seq-grid-wrap { overflow-x: auto; padding-bottom: 4px; }
 .seq-grid { display: grid; grid-auto-rows: 22px; gap: 2px; position: relative; width: max-content; }
 .seq-num { font-size: 11px; color: var(--muted); padding-left: 2px; align-self: end; }
+.seq-corner { display: flex; justify-content: flex-end; align-items: center; gap: 2px; padding-right: 2px; }
+.seq-shift { padding: 0; width: 22px; height: 20px; font-size: 12px; line-height: 1; cursor: pointer; }
+.seq-marquee { position: fixed; z-index: 50; pointer-events: none; border: 1px dashed var(--text); background: color-mix(in srgb, var(--accent) 15%, transparent); }
 .seq-pad { font-size: 12px; white-space: nowrap; overflow: hidden; padding: 0 6px 0 4px; cursor: pointer; border-radius: 3px; background: var(--panel-2); display: flex; align-items: center; gap: 4px; }
 .seq-pad .seq-pad-name { overflow: hidden; text-overflow: ellipsis; }
 .seq-pad.euclid { box-shadow: inset 3px 0 0 var(--track, var(--accent)); }
