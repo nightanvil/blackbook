@@ -864,20 +864,25 @@ function toggleLoop(track, slot) {
 // Loop groups as quick choices: a group switches on exactly its loops, as launching it on the Launch screen
 function groupTabs(track) {
   const bank = loopBank(track);
-  return el("div", { class: "seq-tabs" }, el("span", { class: "muted hint-small" }, "Loop groups"), trackLoopGroups(track).map((group, index) => {
+  return el("div", { class: "loop-groups" }, el("div", { class: "label" }, "Loop groups"), el("div", { class: "loop-groups-row" }, trackLoopGroups(track).map((group, index) => {
     const slots = Array.from({ length: 16 }, (_, s) => s).filter((s) => ((group && group.mask) >> s) & 1);
     const same = slots.length && slots.length === bank.size && slots.every((s) => bank.has(s));
     return el("button", {
       class: "small" + (same ? " active" : "") + (slots.length ? "" : " empty"),
       disabled: !slots.length,
-      title: slots.length ? `Switch on the loops of group ${index + 1}${group.name ? " (" + group.name + ")" : ""}: pads ${slots.map(padNumber).join(", ")}; all other loops switch off` : "Empty loop group",
+      title: slots.length ? `Loop group ${index + 1}${group.name ? ": " + group.name : ""}. Switches on the loops of the group: pads ${slots.map(padNumber).join(", ")}; all other loops switch off` : "Empty loop group",
       onclick: () => setLoopBank(track, slots.filter((s) => trackPads(track).some((p) => p.slot === s && p.source))),
-    }, (group && group.name) || `Group ${index + 1}`);
-  }));
+    }, el("b", {}, String(index + 1)), " ", group && group.name ? shortLoopName(group.name).replace(/_/g, "_\u200b") : (slots.length ? "" : "empty"));
+  })));
+}
+
+// A loop or group name without the tempo and the "Loop" suffix the factory files carry
+function shortLoopName(name) {
+  return name.replace(/\.wav$/i, "").replace(/_+loop$/i, "").replace(/_?\d+(\.\d+)?\s*bpm.*$/i, "").replace(/_+$/, "");
 }
 
 function loopLabel(pad) {
-  return (pad.filename || "").split("\\").pop().replace(/\.wav$/i, "").replace(/_?\d+(\.\d+)?\s*bpm.*$/i, "");
+  return shortLoopName((pad.filename || "").split("\\").pop());
 }
 
 // The 16 loops in two rows of eight, pad 1 top left. Click switches a loop on or off; while the project

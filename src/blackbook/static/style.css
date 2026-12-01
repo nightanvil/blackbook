@@ -836,3 +836,14 @@ input[type="number"]:focus { cursor: text; }
 .loop-cell.arming { outline: 2px dashed var(--track, var(--accent)); outline-offset: -4px; animation: loop-wait 0.8s steps(2) infinite; }
 .loop-cell.stopping { background: color-mix(in srgb, var(--track, var(--accent)) 45%, var(--panel)); color: var(--text); outline: 2px dashed var(--track, var(--accent)); outline-offset: -4px; }
 @keyframes loop-wait { 50% { background: color-mix(in srgb, var(--track, var(--accent)) 30%, var(--panel)); } }
+
+/* Loop groups above the loop bank: eight equal buttons in the columns of the bank */
+.loop-groups { flex-basis: 100%; max-width: 980px; margin-top: 6px; }
+.loop-groups .label { margin: 0 0 4px; }
+.loop-groups-row { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; }
+.loop-groups-row button { min-width: 0; height: 40px; padding: 3px 6px; font-size: 12px; line-height: 1.25; text-align: left; overflow: hidden; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+.loop-groups-row button b { color: var(--muted); font-weight: 600; margin-right: 2px; }
+.loop-groups-row button.active b { color: inherit; }
+.loop-groups-row button.empty { color: var(--muted); }
+.loop-groups-row button.active { background: var(--track, var(--accent)); color: var(--track-ink, var(--accent-ink)); border-color: var(--track, var(--accent)); }
