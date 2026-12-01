@@ -116,7 +116,9 @@ function el(tag, attrs = {}, ...children) {
 // it had before. data-reset-key keeps that value across redraws of the field.
 const resetMemory = new Map();
 document.addEventListener("dblclick", (ev) => {
-  const node = ev.target;
+  // A double click on an encoder knob resets the number field below it
+  const knob = ev.target instanceof Element ? ev.target.closest(".enc-knob") : null;
+  const node = knob ? knob.closest(".enc").querySelector("input") : ev.target;
   if (!(node instanceof HTMLInputElement || node instanceof HTMLSelectElement) || node.disabled || node.dataset.default == null) return;
   ev.preventDefault();
   const key = node.dataset.resetKey || node;
@@ -137,6 +139,126 @@ document.addEventListener("dblclick", (ev) => {
   node.dispatchEvent(new Event("change", { bubbles: true }));
   toast(next === fallback ? "Default value, double click again for the previous one" : "Previous value");
 });
+
+// Rotary encoder: label with unit above, knob, editable number below.
+// Drag the knob up or down, turn the mouse wheel over it or use the arrow keys; Shift changes in finer steps.
+// The whole range takes 16 pixels per value step, at least 160 and at most 400 pixels of drag.
+// onInput(value) runs while the value moves, onCommit(value) once at the end of a move.
+const ENC_SWEEP = 135;  // degrees either side of 12 o'clock
+
+function encArc(from, to, r) {
+  const point = (deg) => {
+    const rad = (deg * Math.PI) / 180;
+    return `${(24 + r * Math.sin(rad)).toFixed(2)} ${(24 - r * Math.cos(rad)).toFixed(2)}`;
+  };
+  const [a, b] = from <= to ? [from, to] : [to, from];
+  if (b - a < 0.01) return "";
+  return `M ${point(a)} A ${r} ${r} 0 ${b - a > 180 ? 1 : 0} 1 ${point(b)}`;
+}
+
+function encoder(opts) {
+  const { label, unit, min, max, step, value, fallback, resetKey, param, info, title, onInput, onCommit } = opts;
+  const digits = String(step).split(".")[1]?.length || 0;
+  const count = (max - min) / step;
+  const pxPerStep = Math.min(400, Math.max(160, count * 16)) / count;
+  // Arrow keys and the wheel move by about a hundredth of the range, at least one step
+  const coarse = Math.max(step, Math.round((max - min) / 100 / step) * step);
+  // A range symmetric around 0 fills from the centre, any other from the left end
+  const bipolar = min < 0 && min === -max;
+  const clamp = (v) => Number(Math.min(max, Math.max(min, Math.round(v / step) * step)).toFixed(digits));
+
+  const track = svgEl("path", { class: "enc-track", d: encArc(-ENC_SWEEP, ENC_SWEEP, 19) });
+  const arc = svgEl("path", { class: "enc-arc" });
+  const pointer = svgEl("line", { class: "enc-pointer", x1: 24, y1: 24, x2: 24, y2: 12 });
+  const knob = svgEl("svg", { class: "enc-knob", viewBox: "0 0 48 48", tabindex: 0, role: "slider",
+    "aria-label": label, "aria-valuemin": min, "aria-valuemax": max });
+  knob.append(track, arc, svgEl("circle", { class: "enc-body", cx: 24, cy: 24, r: 14 }), pointer);
+  const number = el("input", { type: "number", class: "enc-value", min, max, step, value: Number(value).toFixed(digits) });
+  if (param) { number.dataset.param = param; knob.dataset.param = param; }
+  if (fallback != null) Object.assign(number.dataset, { default: Number(fallback).toFixed(digits), resetKey });
+  const infoNode = info ? el("span", { class: "enc-info muted" }, info(value)) : null;
+
+  let current = clamp(value);
+  const draw = () => {
+    const angle = -ENC_SWEEP + ((current - min) / (max - min)) * 2 * ENC_SWEEP;
+    const zero = bipolar ? -ENC_SWEEP + ((0 - min) / (max - min)) * 2 * ENC_SWEEP : -ENC_SWEEP;
+    arc.setAttribute("d", encArc(zero, angle, 19));
+    pointer.setAttribute("transform", `rotate(${angle.toFixed(2)} 24 24)`);
+    knob.setAttribute("aria-valuenow", current);
+    if (infoNode) infoNode.textContent = info(current);
+  };
+  const move = (v, fromNumber) => {
+    const next = clamp(v);
+    if (next === current) return false;
+    current = next;
+    if (!fromNumber) number.value = current.toFixed(digits);
+    draw();
+    onInput(current);
+    return true;
+  };
+  const commit = () => { number.value = current.toFixed(digits); draw(); onCommit(current); };
+
+  knob.addEventListener("pointerdown", (down) => {
+    if (down.button !== 0) return;
+    down.preventDefault();
+    knob.focus({ preventScroll: true });
+    knob.setPointerCapture(down.pointerId);
+    let originY = down.clientY;
+    let base = current;
+    let fine = down.shiftKey;
+    let changed = false;
+    document.body.classList.add("scrubbing");
+    const onMove = (ev) => {
+      // Switching Shift during a drag continues from the current value instead of jumping
+      if (ev.shiftKey !== fine) { fine = ev.shiftKey; originY = ev.clientY; base = current; }
+      const steps = Math.trunc((originY - ev.clientY) / (pxPerStep * (fine ? 5 : 1)));
+      if (move(base + steps * step)) changed = true;
+    };
+    const onUp = () => {
+      knob.removeEventListener("pointermove", onMove);
+      knob.removeEventListener("pointerup", onUp);
+      knob.removeEventListener("pointercancel", onUp);
+      document.body.classList.remove("scrubbing");
+      if (changed) commit();
+    };
+    knob.addEventListener("pointermove", onMove);
+    knob.addEventListener("pointerup", onUp);
+    knob.addEventListener("pointercancel", onUp);
+  });
+
+  let wheelTimer = null;
+  knob.addEventListener("wheel", (ev) => {
+    ev.preventDefault();
+    if (!ev.deltaY) return;
+    if (move(current + Math.sign(-ev.deltaY) * (ev.shiftKey ? step : coarse))) {
+      clearTimeout(wheelTimer);
+      wheelTimer = setTimeout(commit, 400);
+    }
+  }, { passive: false });
+
+  knob.addEventListener("keydown", (ev) => {
+    const delta = ev.shiftKey ? step : coarse;
+    const target = { ArrowUp: current + delta, ArrowRight: current + delta, ArrowDown: current - delta, ArrowLeft: current - delta,
+      PageUp: current + coarse * 10, PageDown: current - coarse * 10, Home: min, End: max }[ev.key];
+    if (target == null) return;
+    ev.preventDefault();
+    if (move(target)) commit();
+  });
+
+  // Dragging the number field and the double click reset send input events; typing waits for change
+  number.addEventListener("input", () => { if (document.activeElement !== number && number.value !== "") move(Number(number.value), true); });
+  number.addEventListener("change", () => {
+    if (number.value === "" || Number.isNaN(Number(number.value))) { number.value = current.toFixed(digits); return; }
+    move(Number(number.value), true);
+    commit();
+  });
+
+  draw();
+  // A div, not a label: a click on the knob must not move the focus into the number field
+  return el("div", { class: "enc", title: title || "" },
+    el("span", { class: "plabel" }, label, unit ? el("span", { class: "unit" }, ` (${unit})`) : null),
+    knob, number, infoNode);
+}
 
 // replaceChildren that skips null children, as el() does
 function fill(node, ...children) {
@@ -1116,28 +1238,22 @@ function paramControl(pad, param) {
       el("select", { "data-param": param.key, onchange: (ev) => { setPadParam(pad, param.key, Number(ev.target.value)); refreshPadGraphics(pad); if (setupHints || selectedPads().length > 1) rerender(); } },
         param.options.map((name, i) => el("option", { value: i, selected: i === value }, name))));
   }
-  const shown = value / param.scale;
-  const digits = String(param.step).split(".")[1]?.length || 0;
-  const number = el("input", { type: "number", min: param.min, max: param.max, step: param.step, value: shown.toFixed(digits), "data-param": param.key });
-  const slider = el("input", { type: "range", min: param.min, max: param.max, step: param.step, value: shown });
-  const set = (v, from) => {
-    const clamped = Math.min(param.max, Math.max(param.min, Number(v)));
-    setPadParam(pad, param.key, Math.round(clamped * param.scale));
-    if (from !== number) number.value = clamped.toFixed(digits);
-    if (from !== slider) slider.value = clamped;
+  const set = (v) => {
+    setPadParam(pad, param.key, Math.round(v * param.scale));
     refreshPadGraphics(pad);
   };
-  number.addEventListener("change", () => { set(number.value, number); if (setupHints || selectedPads().length > 1) rerender(); });
-  slider.addEventListener("input", () => set(slider.value, slider));
-  // Double click resets to the default of a new pad, a second one brings the value back
-  for (const node of [number, slider]) {
-    node.dataset.default = (param.default / param.scale).toFixed(digits);
-    node.dataset.resetKey = `pad:${pad.source || ""}:${param.key}`;
-  }
   const fxSend = param.key === "fx1send" || param.key === "fx2send";
   const title = [mixed ? "The selected pads have different values" : "", fxSend ? `Send to the master ${param.key === "fx1send" ? "delay" : "reverb"}. ${FX_APPROX_NOTE}` : ""].filter(Boolean).join("\n\n");
-  return el("label", { class: "pnum" + mix, title },
-    el("span", { class: "plabel" }, param.label, el("span", { class: "unit" }, param.unit)), el("span", { class: "prow" }, slider, number));
+  // Double click resets to the default of a new pad, a second one brings the value back
+  const control = encoder({
+    label: param.label, unit: param.unit, min: param.min, max: param.max, step: param.step,
+    value: value / param.scale, fallback: param.default / param.scale, resetKey: `pad:${pad.source || ""}:${param.key}`,
+    param: param.key, title,
+    onInput: set,
+    onCommit: (v) => { set(v); if (setupHints || selectedPads().length > 1) rerender(); },
+  });
+  if (mixed) control.classList.add("mixed");
+  return control;
 }
 
 // ---------- waveform and audio editor ----------
@@ -1695,11 +1811,23 @@ function refreshPadGraphics(pad) {
   if (lfo) drawLfo(lfo, pad.params);
 }
 
-function envLfoGraphics() {
+// Graph at the top of a section of the Env/LFO tab
+function sectionGraphic(section) {
   const graph = (id) => svgEl("svg", { id, viewBox: "0 0 300 90", preserveAspectRatio: "none", class: "pgraph" });
-  return el("div", { class: "pgraphs" },
-    el("figure", {}, graph("env-graph"), el("figcaption", { id: "env-caption", class: "muted" })),
-    el("figure", {}, graph("lfo-graph"), el("figcaption", { class: "muted" }, "LFO shape and depth")));
+  if (section === "Envelope") return el("figure", {}, graph("env-graph"), el("figcaption", { id: "env-caption", class: "muted" }));
+  if (section === "LFO") return el("figure", {}, graph("lfo-graph"), el("figcaption", { class: "muted" }, "Shape and depth"));
+  return null;
+}
+
+// Controls of a tab; parameters with a section go into one box per section, in the order of the table
+function padControls(pad, visible) {
+  const sections = [...new Set(visible.map((p) => p.section || ""))];
+  if (sections.length === 1 && !sections[0]) return el("div", { class: "pad-form" }, visible.map((p) => paramControl(pad, p)));
+  return el("div", { class: "psections" }, sections.map((name) => el("section", { class: "psection" + (sectionGraphic(name) ? " wide" : "") },
+    name ? el("h4", {}, name) : null,
+    el("div", { class: "psection-body" },
+      sectionGraphic(name),
+      el("div", { class: "pad-form" }, visible.filter((p) => (p.section || "") === name).map((p) => paramControl(pad, p)))))));
 }
 
 // Pad clipboard as on the device: Clear and Copy keep the pad, Paste puts it on the selected pad
@@ -1796,8 +1924,7 @@ function renderPadEditor() {
     content = isLoop ? loopWavTab(pad, slot) : wavTab(pad, slot);
   } else {
     const visible = padParamsList().filter((p) => p.group === tab && (!p.when || (pad.params[p.when[0]] ?? 0) === p.when[1]));
-    content = [el("div", { class: "pad-form" }, visible.map((p) => paramControl(pad, p)))];
-    if (tab === "Env/LFO") content.unshift(envLfoGraphics());
+    content = [padControls(pad, visible)];
     if (tab === "Setup" && isLoop) content.push(beatHelper(pad, slot));
     if (tab === "Sound" && isLoop) {
       content.push(el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, "▶ plays the loop at its own tempo with level, pitch, pan, filter, resonance, overdrive, delay and reverb (FX button, top bar for delay and reverb; all modelled on recordings of the device). Time-stretching to the project tempo is heard on the device only."));

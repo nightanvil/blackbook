@@ -34,6 +34,8 @@ class Param:
     options: list[str] = field(default_factory=list)
     # Shown only when another parameter has a given XML value: (key, value)
     when: tuple[str, int] | None = None
+    # Box inside the tab that holds the control, empty for none
+    section: str = ""
 
     def xml_range(self) -> tuple[int, int]:
         if self.kind == "toggle":
@@ -44,14 +46,14 @@ class Param:
 
 
 SOUND = [
-    Param("gaindb", "Level", "Sound", "number", -96, 12, 1000, 0.1, "dB"),
-    Param("pitch", "Pitch", "Sound", "number", -24, 24, 1000, 0.01, "st"),
-    Param("dualfilcutoff", "Filter", "Sound", "number", -100, 100),
-    Param("res", "Res", "Sound", "number"),
-    Param("panpos", "Pan", "Sound", "number", -100, 100, unit="% L/R"),
-    Param("overdrive", "Overdrive", "Sound", "number"),
-    Param("fx1send", "Delay", "Sound", "number"),
-    Param("fx2send", "Reverb", "Sound", "number"),
+    Param("gaindb", "Level", "Sound", "number", -96, 12, 1000, 0.1, "dB", section="Voice"),
+    Param("pitch", "Pitch", "Sound", "number", -24, 24, 1000, 0.01, "st", section="Voice"),
+    Param("dualfilcutoff", "Filter", "Sound", "number", -100, 100, section="Filter & Drive"),
+    Param("res", "Res", "Sound", "number", section="Filter & Drive"),
+    Param("panpos", "Pan", "Sound", "number", -100, 100, unit="% L/R", section="Voice"),
+    Param("overdrive", "Overdrive", "Sound", "number", section="Filter & Drive"),
+    Param("fx1send", "Delay", "Sound", "number", section="Sends"),
+    Param("fx2send", "Reverb", "Sound", "number", section="Sends"),
 ]
 
 LAUNCH = Param("samtrigtype", "Launch", "Setup", "choice", options=["Trigger", "Gate", "Toggle"])
@@ -61,20 +63,20 @@ POLY = Param(
 )
 
 ENV_LFO = [
-    Param("envattack", "Attack", "Env/LFO", "number"),
-    Param("envdecay", "Decay", "Env/LFO", "number"),
-    Param("envsus", "Sustain", "Env/LFO", "number"),
-    Param("envrel", "Release", "Env/LFO", "number"),
-    Param("velamount", "Velocity", "Env/LFO", "number"),
-    Param("lfowave", "LFO Shape", "Env/LFO", "choice", options=LFO_SHAPES),
-    Param("lfoamount", "LFO Depth", "Env/LFO", "number"),
-    Param("lfobeatsync", "Beat Sync", "Env/LFO", "toggle"),
-    Param("lforate", "LFO Rate", "Env/LFO", "number", when=("lfobeatsync", 0)),
+    Param("envattack", "Attack", "Env/LFO", "number", section="Envelope"),
+    Param("envdecay", "Decay", "Env/LFO", "number", section="Envelope"),
+    Param("envsus", "Sustain", "Env/LFO", "number", section="Envelope"),
+    Param("envrel", "Release", "Env/LFO", "number", section="Envelope"),
+    Param("velamount", "Velocity", "Env/LFO", "number", section="Envelope"),
+    Param("lfowave", "Shape", "Env/LFO", "choice", options=LFO_SHAPES, section="LFO"),
+    Param("lforate", "Rate", "Env/LFO", "number", when=("lfobeatsync", 0), section="LFO"),
     Param(
-        "lforatebeatsync", "LFO Rate", "Env/LFO", "choice",
-        options=LFO_SYNC_RATES, when=("lfobeatsync", 1),
+        "lforatebeatsync", "Rate", "Env/LFO", "choice",
+        options=LFO_SYNC_RATES, when=("lfobeatsync", 1), section="LFO",
     ),
-    Param("lfokeytrig", "Restart", "Env/LFO", "toggle"),
+    Param("lfoamount", "Depth", "Env/LFO", "number", section="LFO"),
+    Param("lfobeatsync", "Beat Sync", "Env/LFO", "toggle", section="LFO"),
+    Param("lfokeytrig", "Restart", "Env/LFO", "toggle", section="LFO"),
 ]
 
 PARAMS: list[Param] = [
@@ -95,7 +97,7 @@ LOOP_PARAMS: list[Param] = [
     Param("loopmode", "Loop", "Setup", "toggle"),
     Param("quantsize", "Quant Size", "Setup", "choice", options=LOOP_QUANT_SIZES),
     Param("synctype", "Sync", "Setup", "choice", options=LOOP_SYNC_TYPES),
-    Param("beatcount", "Beat #", "Setup", "number", 0, 512, 1, 1, "beats, 0 = Auto"),
+    Param("beatcount", "Beat #", "Setup", "number", 0, 512, 1, 1, "0 = Auto"),
     *ENV_LFO,
 ]
 

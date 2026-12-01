@@ -485,26 +485,13 @@ function fxControl(def, values, defaults, onChange, resetPrefix) {
     Object.assign(select.dataset, { default: String(fallback), resetKey: `${resetPrefix}:${def.key}` });
     return el("label", {}, el("span", { class: "plabel" }, def.label), select);
   }
-  const digits = String(def.step).split(".")[1]?.length || 0;
-  const shown = value / def.scale;
-  const info = def.info ? el("span", { class: "fx-info muted" }, def.info(value)) : null;
-  const number = el("input", { type: "number", min: def.min, max: def.max, step: def.step, value: shown.toFixed(digits) });
-  const slider = el("input", { type: "range", min: def.min, max: def.max, step: def.step, value: shown });
-  const set = (v, from, final) => {
-    const clamped = Math.min(def.max, Math.max(def.min, Number(v)));
-    const xml = Math.round(clamped * def.scale);
-    if (from !== number) number.value = clamped.toFixed(digits);
-    if (from !== slider) slider.value = clamped;
-    if (info) info.textContent = def.info(xml);
-    onChange(def.key, xml, final);
-  };
-  slider.addEventListener("input", () => set(slider.value, slider, false));
-  slider.addEventListener("change", () => set(slider.value, slider, true));
-  number.addEventListener("change", () => set(number.value, number, true));
-  for (const node of [number, slider]) Object.assign(node.dataset, { default: (fallback / def.scale).toFixed(digits), resetKey: `${resetPrefix}:${def.key}` });
-  return el("label", { class: "pnum" },
-    el("span", { class: "plabel" }, def.label, info, el("span", { class: "unit" }, def.unit)),
-    el("span", { class: "prow" }, slider, number));
+  return encoder({
+    label: def.label, unit: def.unit, min: def.min, max: def.max, step: def.step,
+    value: value / def.scale, fallback: fallback / def.scale, resetKey: `${resetPrefix}:${def.key}`,
+    info: def.info ? (v) => def.info(Math.round(v * def.scale)) : null,
+    onInput: (v) => onChange(def.key, Math.round(v * def.scale), false),
+    onCommit: (v) => onChange(def.key, Math.round(v * def.scale), true),
+  });
 }
 
 // Delay and reverb controls for fx = { delay, reverb }. An effect the project file does not hold is left out.
