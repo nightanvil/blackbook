@@ -8,7 +8,8 @@ const WAVE_SNAP_RADIUS = 4000;
 class WaveView {
   constructor(canvas, options = {}) {
     this.canvas = canvas;
-    this.mode = options.mode || "select"; // select: free selection, region: drag start and end of the region
+    // select: free selection, region: drag start and end of the region, slices: numbered markers to drag
+    this.mode = options.mode || "select";
     this.snap = options.snap || (() => true);
     this.onChange = options.onChange || (() => {});
     this.channels = [];
@@ -19,6 +20,9 @@ class WaveView {
     this.selection = null;
     this.region = null;
     this.playhead = null;
+    // Slice positions in frames, sorted; the view moves them in place
+    this.markers = options.markers || null;
+    this.selectedMarker = null;
     this.drag = null;
     // Window listeners exist only while dragging, so discarded views leave nothing behind
     this.onMove = (ev) => this.mouseMove(ev);
@@ -123,6 +127,18 @@ class WaveView {
     const rect = this.canvas.getBoundingClientRect();
     const x = ev.clientX - rect.left;
     const frame = this.frameAt(x);
+    if (this.mode === "slices") {
+      const near = (this.markers || []).findIndex((f) => Math.abs(this.xOf(f) - x) <= 6);
+      if (near >= 0) {
+        this.selectedMarker = near;
+        this.drag = { kind: "marker", index: near };
+        this.onChange("markers");
+      } else {
+        this.drag = { kind: "cursor", frame: this.snapFrame(frame) };
+      }
+      this.draw();
+      return;
+    }
     if (this.mode === "region" && this.region) {
       const near = (f) => Math.abs(this.xOf(f) - x) <= 7;
       if (near(this.region.start)) this.drag = { kind: "start" };
@@ -151,6 +167,18 @@ class WaveView {
     if (!this.drag) return;
     const rect = this.canvas.getBoundingClientRect();
     const frame = this.snapFrame(this.frameAt(ev.clientX - rect.left));
+    if (this.drag.kind === "cursor") return;
+    if (this.drag.kind === "marker") {
+      // A marker stays between its neighbours, so the order of the slices never changes while dragging
+      const m = this.markers;
+      const i = this.drag.index;
+      const low = i > 0 ? m[i - 1] + 1 : 0;
+      const high = i + 1 < m.length ? m[i + 1] - 1 : this.frames - 1;
+      m[i] = Math.max(low, Math.min(high, frame));
+      this.onChange("markers");
+      this.draw();
+      return;
+    }
     if (this.drag.kind === "start") {
       this.region.start = Math.min(frame, this.region.end - 1);
       this.onChange("region");
@@ -170,6 +198,10 @@ class WaveView {
 
   mouseUp() {
     if (!this.drag) return;
+    if (this.drag.kind === "cursor") {
+      this.cursor = this.drag.frame;
+      this.onChange("click", this.drag.frame);
+    }
     if (this.drag.kind === "select" && !this.drag.moved) {
       // A plain click clears the selection and sets the playback cursor
       this.selection = null;
@@ -259,7 +291,23 @@ class WaveView {
         ctx.fillRect(Math.round(x) - 5, 0, 10, 6);
       }
     }
-    if (this.mode === "select" && this.cursor != null && !this.selection) {
+    if (this.markers) {
+      ctx.font = "10px sans-serif";
+      ctx.textBaseline = "top";
+      this.markers.forEach((f, i) => {
+        const x = Math.round(this.xOf(f));
+        if (x < -20 || x > w + 2) return;
+        const selected = i === this.selectedMarker;
+        ctx.fillStyle = selected ? "#fff" : "rgba(255,255,255,0.5)";
+        ctx.fillRect(x - (selected ? 1 : 0), 0, selected ? 2 : 1, h);
+        const label = String(i + 1);
+        const flag = ctx.measureText(label).width + 6;
+        ctx.fillRect(x, 0, flag, 12);
+        ctx.fillStyle = "#111";
+        ctx.fillText(label, x + 3, 1);
+      });
+    }
+    if ((this.mode === "select" || this.mode === "slices") && this.cursor != null && !this.selection) {
       ctx.fillStyle = color("--muted", "#999");
       ctx.fillRect(Math.round(this.xOf(this.cursor)), 0, 1, h);
     }

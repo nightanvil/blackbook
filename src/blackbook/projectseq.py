@@ -12,10 +12,14 @@ import re
 from dataclasses import dataclass, field
 
 from . import padparams
-from .patchedit import cells, edit_loop_groups, edit_oneshot, parse_attrs, set_attrs
+from .patchedit import cells, edit_loop_groups, edit_oneshot, parse_attrs, set_attrs, slice_positions
 
 # Track types whose pads blackbook edits in a project, with their instrument cell and parameter table
-PAD_TRACKS = {"samtrack": ("saminst", "oneshot"), "looptrack": ("loopinst", "loop")}
+PAD_TRACKS = {
+    "samtrack": ("saminst", "oneshot"),
+    "looptrack": ("loopinst", "loop"),
+    "granslicertrack": ("granslicer", "shredder"),
+}
 LOOP_GROUPS = 8
 
 TICKS_PER_STEP = 960
@@ -115,7 +119,10 @@ def read_sequence(cell_text: str) -> dict:
 
 
 def pads_of(text: str, track: Track) -> list[dict]:
-    """Pads of a one-shot or loop track: position, file reference, window and sound parameters."""
+    """Pads of a one-shot, loop or Shredder track: position, file reference, window and sound parameters.
+
+    A Shredder track has one pad at position 0 with the slice positions of its WAV.
+    """
     if track.type not in PAD_TRACKS:
         return []
     inst_type, kind = PAD_TRACKS[track.type]
@@ -129,16 +136,17 @@ def pads_of(text: str, track: Track) -> list[dict]:
         filename = nxt.attrs.get("filename", "") if nxt else ""
         if not filename or filename.endswith("\\"):
             continue
-        pads.append(
-            {
-                "slot": int(cell.attrs["celldisppos"]),
-                "filename": filename,
-                "start": _int(nxt.attrs, "samstart"),
-                "length": _int(nxt.attrs, "samlen"),
-                "loop_mode": _int(cell.attrs, "loopmodes"),
-                "params": padparams.read(cell.attrs, kind),
-            }
-        )
+        pad = {
+            "slot": int(cell.attrs["celldisppos"]),
+            "filename": filename,
+            "start": _int(nxt.attrs, "samstart"),
+            "length": _int(nxt.attrs, "samlen"),
+            "loop_mode": _int(cell.attrs, "loopmodes"),
+            "params": padparams.read(cell.attrs, kind),
+        }
+        if kind == "shredder":
+            pad["slices"] = slice_positions(body[nxt.start : nxt.end])
+        pads.append(pad)
     return pads
 
 
@@ -386,7 +394,7 @@ def apply_changes(text: str, changes: list[TrackChange], fx: dict | None = None)
             body = write_sequence(body, seq, newline)
         if change.pad_updates or change.groups is not None:
             if track.type not in PAD_TRACKS:
-                raise SequenceError(f"track {change.index} is not a one-shot or loop track")
+                raise SequenceError(f"track {change.index} is not a one-shot, loop or Shredder track")
             if change.groups is not None and track.type != "looptrack":
                 raise SequenceError(f"track {change.index} is not a loop track")
             errors: list[str] = []

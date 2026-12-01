@@ -1,15 +1,16 @@
-"""Per-pad parameters of one-shot and loop patches: XML name, range and display.
+"""Per-pad parameters of one-shot, loop and Shredder patches: XML name, range and display.
 
 XML values are integers. Numeric parameters are shown as xml / scale in the given unit. Ranges follow
-the device manual (blackbox 2 firmware 1.1, one-shot and loop track). Choice values follow the order in the
-manual. The encodings were confirmed with probe patches saved on the device (one-shot and loop).
+the device manual (blackbox 2 firmware 1.1, one-shot, loop and shredder track). Choice values follow the order
+in the manual. The encodings were confirmed with probe patches saved on the device (one-shot and loop) and with
+probe tracks played on the device (Shredder grains). A Shredder track has one granslicer cell, edited as one pad.
 """
 
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
 
-from .templates import LOOPINST_PARAMS, SAMINST_PARAMS
+from .templates import GRANSLICER_PARAMS, LOOPINST_PARAMS, SAMINST_PARAMS
 
 LFO_SHAPES = ["Rev Saw", "Saw", "Triangle", "Pos Tri", "Sine", "Pos Sine", "Square", "Pos Square", "Random"]
 LOOP_QUANT_SIZES = ["8 bars", "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16", "None"]
@@ -101,12 +102,36 @@ LOOP_PARAMS: list[Param] = [
     *ENV_LFO,
 ]
 
-TABLES = {"oneshot": PARAMS, "loop": LOOP_PARAMS}
+# Shredder: the Grain view of the device has two rows, Main and Effects. Beat Sync and Sync Rate are not on the
+# device's screens; the device plays them (measured), Sync Rate then sets the grain interval instead of Density.
+# Play Thru and Scroll sit on the WAV view.
+SHREDDER_PARAMS: list[Param] = [
+    *SOUND,
+    Param("polymodeslice", "Poly", "Sound", "choice", options=["Mono", "Poly 2"], section="Voice"),
+    Param("gransgrainsize", "Grain Size", "Grain", "number", section="Main"),
+    Param("gransgraindensity", "Density", "Grain", "number", when=("gransgrainbeatsync", 0), section="Main"),
+    Param(
+        "granssyncrate", "Sync Rate", "Grain", "choice",
+        options=LFO_SYNC_RATES, when=("gransgrainbeatsync", 1), section="Main",
+    ),
+    Param("gransgrainjitter", "Jitter", "Grain", "number", section="Main"),
+    Param("gransspeed", "Speed", "Grain", "number", 0, 200, section="Main"),
+    Param("gransgrainbeatsync", "Beat Sync", "Grain", "toggle", section="Main"),
+    Param("gransgraindetune", "Detune", "Grain", "number", section="Effects"),
+    Param("gransgrainwindow", "Window", "Grain", "number", section="Effects"),
+    Param("samtrigtype", "Launch", "Grain", "choice", options=["Trigger", "Gate", "Toggle"], section="Effects"),
+    *ENV_LFO,
+    Param("playthru", "Play Thru", "WAV", "toggle"),
+    Param("slicescroll", "Scroll", "WAV", "toggle"),
+]
+
+TABLES = {"oneshot": PARAMS, "loop": LOOP_PARAMS, "shredder": SHREDDER_PARAMS}
 BY_TYPE = {kind: {p.key: p for p in table} for kind, table in TABLES.items()}
 BY_KEY = BY_TYPE["oneshot"]
 DEFAULTS_BY_TYPE = {
     "oneshot": {key: int(value) for key, value in SAMINST_PARAMS if key in BY_TYPE["oneshot"]},
     "loop": {key: int(value) for key, value in LOOPINST_PARAMS if key in BY_TYPE["loop"]},
+    "shredder": {key: int(value) for key, value in GRANSLICER_PARAMS if key in BY_TYPE["shredder"]},
 }
 DEFAULTS = DEFAULTS_BY_TYPE["oneshot"]
 
@@ -132,7 +157,7 @@ def validate(values: dict[str, int], label: str, kind: str = "oneshot") -> list[
 
 
 def read(attrs: dict[str, str], kind: str = "oneshot") -> dict[str, int]:
-    """Known parameters of a saminst or loopinst cell; values that are not integers are left out."""
+    """Known parameters of a saminst, loopinst or granslicer cell; values that are not integers are left out."""
     result = {}
     for key in BY_TYPE[kind]:
         try:

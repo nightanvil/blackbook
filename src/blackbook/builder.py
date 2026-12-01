@@ -46,6 +46,8 @@ class Pad:
     # Playback window in frames; None keeps the window of the base patch or plays the whole file
     start: int | None = None
     length: int | None = None
+    # Shredder: slice positions in frames; None keeps the slices of the base patch
+    slices: list[int] | None = None
 
 
 @dataclass
@@ -72,6 +74,15 @@ class LoopSpec:
     pads: dict[int, Pad]
     # None seeds the groups as the device does: group n plays the pad with celldisppos n (top row)
     groups: list[LoopGroup] | None = None
+    track_gain: float = 0.0
+
+
+@dataclass
+class ShredderSpec:
+    name: str
+    tags: list[str]
+    # The one WAV of the track with the granslicer values in params; None when the patch has no sample yet
+    pad: Pad | None
     track_gain: float = 0.0
 
 
@@ -252,7 +263,10 @@ PAD_KINDS = {
     # kind: (patch folder, instrument cell type)
     "oneshot": ("OneShots", "saminst"),
     "loop": ("Loops", "loopinst"),
+    "shredder": ("Shredder", "granslicer"),
 }
+# MIDI notes 36 to 127 reach the first 92 slices of a Shredder track
+MIDI_SLICES = 92
 
 LOOP_GROUP_NAME_MAX = 64
 SEQ_QUANT_SIZES = 13
@@ -446,6 +460,88 @@ def plan_pads(card: Card, kind: str, spec: OneShotSpec | LoopSpec, base: Base | 
             preview = [(pad.source, infos[pad.source], 0.5) for _, pad in sorted(active.items())]
 
     return Plan(type_dir, mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
+
+
+def check_slices(slices: list[int], frames: int | None, errors: list[str], warnings: list[str]) -> list[int]:
+    """Slice positions sorted and without duplicates; an empty list is one slice over the whole file."""
+    ordered = sorted(set(slices)) or [0]
+    if len(ordered) > templates.MAX_SLICES:
+        errors.append(f"{len(ordered)} slices, a Shredder track holds at most {templates.MAX_SLICES}")
+    elif len(ordered) > MIDI_SLICES:
+        warnings.append(
+            f"{len(ordered)} slices: MIDI notes reach only the first {MIDI_SLICES}, the rest play from the grid only"
+        )
+    outside = [pos for pos in ordered if pos < 0 or (frames is not None and pos >= frames)]
+    if outside:
+        errors.append(f"slice positions outside the file: {', '.join(str(p) for p in outside[:5])}")
+    return ordered
+
+
+def plan_shredder(card: Card, spec: ShredderSpec, base: Base | None = None) -> Plan:
+    """A Shredder track: one granslicer cell with the sound and grain settings, one WAV with its slices."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    target, ref = resolve_target(card, "Shredder", spec.name, base, errors, warnings)
+    mode = base.mode if base else "new"
+    if base is not None and 'type="granslicertrack"' not in base.text:
+        errors.append("the base patch is not a Shredder patch")
+
+    pad = spec.pad
+    if pad is None or (pad.source is None and base is None):
+        errors.append("the Shredder has no sample")
+    info: WavInfo | None = None
+    if pad is not None:
+        errors += padparams.validate(pad.params, "Shredder", "shredder")
+        if pad.source is not None:
+            info = check_wav(pad.source, "Shredder", errors, warnings)
+    slices = None
+    if pad is not None and pad.slices is not None and (pad.source is not None or base is None):
+        slices = check_slices(pad.slices, info.frames if info else None, errors, warnings)
+
+    active = pad is not None and pad.source is not None
+    names = assign_names([pad.source] if active else [], base.patch_dir if base else None)
+    infos = {pad.source: info} if active and info else {}
+
+    def new_sample() -> dict:
+        frames = info.frames if info else 0
+        return {"filename": names[pad.source], "samstart": 0, "samlen": frames, "loopstart": 0, "loopend": frames}
+
+    samples_changed = base is None
+    if base is None:
+        inst = dict(pad.params) if pad is not None else {}
+        asset = new_sample() if active else {}
+        track = {"cellname": spec.name, "trkgain": milli(spec.track_gain)}
+        xml = templates.shredder_patch(track, inst, asset, slices or [0])
+        xml_bom = True
+    else:
+        all_cells = patchedit.cells(base.text)
+        existing = ""
+        for i, cell in enumerate(all_cells):
+            if cell.type == "granslicer" and i + 1 < len(all_cells) and all_cells[i + 1].type == "samasst":
+                existing = all_cells[i + 1].attrs.get("filename", "")
+        update: tuple[dict, dict] = ({}, {})
+        if pad is not None:
+            same_file = (
+                active and pad.source.parent == base.patch_dir and existing.casefold() == pad.source.name.casefold()
+            )
+            sample = new_sample() if active and not same_file else {}
+            samples_changed = bool(sample)
+            if slices is not None:
+                sample["slices"] = slices
+            update = (dict(pad.params), sample)
+        xml, edit_errors = patchedit.edit_oneshot(base.text, {0: update}, "granslicer")
+        errors += edit_errors
+        if mode == "copy":
+            xml = patchedit.set_track_params(xml, {"cellname": spec.name})
+        xml_bom = base.has_bom
+        if pad is not None and pad.source is None and mode == "copy":
+            warnings.append("the sample of the Shredder is missing; the copy keeps the reference without the file")
+
+    copies = copies_for(names, infos, base)
+    preview = None
+    if not errors and samples_changed and active and info:
+        preview = [(pad.source, info, 3.0)]
+    return Plan("Shredder", mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
 
 
 def plan_multisample(card: Card, spec: MultisampleSpec, base: Base | None = None) -> Plan:

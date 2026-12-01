@@ -188,9 +188,11 @@ document.addEventListener("keydown", (ev) => {
 
 // ---------- pads of a one-shot or loop track, edited with the pad grid and pad editor of the builder ----------
 
-function trackKind(track) { return track.type === "looptrack" ? "loop" : "oneshot"; }
+const TRACK_KINDS = { samtrack: "oneshot", looptrack: "loop", granslicertrack: "shredder" };
 
-function hasPads(track) { return !!track && (track.type === "samtrack" || track.type === "looptrack"); }
+function trackKind(track) { return TRACK_KINDS[track.type] || "oneshot"; }
+
+function hasPads(track) { return !!track && track.type in TRACK_KINDS; }
 
 function padKey(pads, kind) {
   const defaults = Object.fromEntries((state.padParamsByType[kind] || []).map((p) => [p.key, p.default]));
@@ -199,7 +201,7 @@ function padKey(pads, kind) {
       // The pad editor fills in defaults for parameters a pad does not have; they are no change
       const params = { ...defaults, ...(p.params || {}) };
       const sorted = Object.fromEntries(Object.keys(params).sort().map((k) => [k, params[k]]));
-      return [Number(slot), p.source, p.loop_mode || 0, sorted, p.start ?? null, p.length ?? null];
+      return [Number(slot), p.source, p.loop_mode || 0, sorted, p.start ?? null, p.length ?? null, p.slices ?? null];
     })
     .sort((a, b) => a[0] - b[0]));
 }
@@ -225,6 +227,7 @@ function trackPads(track) {
     start: p.start ?? 0,
     length: p.length ?? 0,
     params: p.params || {},
+    slices: p.slices,
   }));
 }
 
@@ -252,6 +255,7 @@ function openPads(container) {
     track.padState = Object.fromEntries(track.pads.map((p) => [p.slot, structuredClone(p)]));
     track.padOrig = padKey(track.padState, kind);
   }
+  if (kind === "shredder") state.selectedSlice = 0;
   if (kind === "loop" && track.groupState === undefined) track.groupState = structuredClone(track.groups);
   state.pads = track.padState;
   if (kind === "loop") state.loopGroups = track.groupState;
@@ -263,7 +267,9 @@ function openPads(container) {
   fill(container,
     kind === "oneshot" ? el("div", { id: "proj-transport", class: "seq-transport", style: `--track:${TRACK_COLORS[track.position] || "var(--accent)"};--track-ink:${TRACK_INK[track.position] || "var(--accent-ink)"}` }) : null,
     el("div", { class: "proj-pads" }, browser, main),
-    el("p", { class: "muted hint-small" }, kind === "loop"
+    el("p", { class: "muted hint-small" }, kind === "shredder"
+      ? "This is the Shredder of the track in this project: its WAV, the slices and the sound and grain settings. Drag a WAV from the browser onto the slice grid to replace the sample. Save to card writes the changes into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."
+      : kind === "loop"
       ? "These are the loops and loop groups of the track in this project. Drag WAVs from the browser onto a pad, change the sound and setup in the pad editor, put loops together in the groups below. Save to card writes them into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."
       : "These are the pads of the track in this project. Drag WAVs from the browser onto a pad, change the sound in the pad editor. Save to card writes them into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."));
   renderPads();
@@ -273,6 +279,7 @@ function openPads(container) {
 function closePads() {
   const home = proj.padsOpen;
   if (!home) return;
+  shredderPlayer.stop();
   const browser = document.querySelector("aside.browser");
   const oneshot = document.getElementById("b-oneshot");
   home.browserHome[0].insertBefore(browser, home.browserHome[1]);
@@ -337,7 +344,7 @@ function renderProjectTabs() {
   const scope = (value) => () => { state.samplesAllTracks = value; renderProjectBody(); };
   fill(wrap, PROJECT_TABS.filter((t) => !t.padsOnly || padded).map((t) =>
     el("button", { class: proj.tab === t.id ? "active" : "", onclick: () => selectProjectTab(t.id) },
-      t.id === "pads" && track.type === "looptrack" ? "Loops" : t.label,
+      t.id === "pads" && track.type === "looptrack" ? "Loops" : t.id === "pads" && track.type === "granslicertrack" ? "Shredder" : t.label,
       t.id === "pads" && track && (padsChanged(track) || groupsChanged(track)) ? el("span", { class: "dot", title: "unsaved changes" }) : null,
       t.id === "fx" && (fxChanged() || proj.data.tracks.some(mixChanged)) ? el("span", { class: "dot", title: "unsaved changes" }) : null)),
     // Only on the Samples tab: the samples of the selected track or of all tracks
@@ -1522,7 +1529,8 @@ async function saveProject() {
       change.pads = Object.entries(t.padState).map(([slot, pad]) => ({
         slot: Number(slot), source: pad.source, loop_mode: pad.loop_mode || 0,
         params: Object.fromEntries(Object.entries(pad.params || {}).filter(([k]) => known.has(k))),
-        start: kind === "loop" ? null : pad.start ?? null, length: kind === "loop" ? null : pad.length ?? null,
+        start: kind === "oneshot" ? pad.start ?? null : null, length: kind === "oneshot" ? pad.length ?? null : null,
+        slices: kind === "shredder" && pad.source ? shredderSlices(pad) : null,
       }));
     }
     // Groups left at the device default follow the top row of the pads as they are now

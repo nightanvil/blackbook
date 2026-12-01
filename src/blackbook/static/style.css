@@ -274,6 +274,7 @@ td input { width: 60px; padding: 3px 6px; }
 #view-build[data-type="oneshot"] { --type: #e8a33d; }
 #view-build[data-type="multisample"] { --type: #6cbf84; }
 #view-build[data-type="loop"] { --type: #4fa3e0; }
+#view-build[data-type="shredder"] { --type: #c27be0; }
 #view-build { --used: var(--type); }
 #view-build .seg button.active { background: var(--type); border-color: var(--type); color: #111; }
 #view-build .pad.selected { outline-color: var(--type); }
@@ -675,6 +676,7 @@ input[type="number"]:focus { cursor: text; }
 .proj-pads aside.browser { width: 350px; flex-shrink: 0; border: 1px solid var(--line); border-radius: 6px; max-height: 640px; }
 .proj-pads-main { flex: 1; min-width: 0; }
 .proj-pads-main[data-type="loop"] { --used: #4fa3e0; }
+.proj-pads-main[data-type="shredder"] { --used: #c27be0; }
 
 /* Very wide windows: the whole UI keeps a readable width and sits in the middle */
 :root { --page-max: 1680px; }
@@ -803,3 +805,17 @@ input[type="number"]:focus { cursor: text; }
 @media (max-width: 1100px) { .fx-groups { grid-template-columns: minmax(0, 1fr); } }
 .fx-head .grow { flex: 1; }
 .syncmenu p, .syncmenu .hint-small { margin: 0; }
+
+/* Shredder: one WAV, its slices as a grid of numbered cells */
+.pads.slices { display: block; }
+.slice-area { display: grid; grid-template-columns: repeat(16, minmax(0, 1fr)); gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); min-height: 96px; align-content: start; }
+.slice-area.empty { display: flex; align-items: center; justify-content: center; border-style: dashed; }
+.slice-area.over { outline: 2px dashed var(--accent); }
+.slice-file { grid-column: 1 / -1; font-size: 12px; word-break: break-all; }
+.slice { aspect-ratio: 1; padding: 0; font-size: 12px; min-width: 0; border-color: color-mix(in srgb, var(--used) 60%, var(--line)); background: color-mix(in srgb, var(--used) 14%, var(--panel)); }
+.slice.selected { outline: 2px solid var(--type, var(--used)); outline-offset: -1px; }
+.slice.playing { background: var(--used); color: #111; }
+.slice.beyond { border-style: dashed; }
+.slice-wave { cursor: crosshair; }
+.wav-tools .sep { width: 1px; align-self: stretch; background: var(--line); }
+.wav-tools .num { width: 72px; }

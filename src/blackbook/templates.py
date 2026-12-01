@@ -61,6 +61,31 @@ TRACK_PARAMS = {
         ("midioutchan", "0"),
         ("padrowoffset", "0"),
     ],
+    # Shredder patches saved by the device (firmware 1.1); uiPlayMode 1 is the slice grid, uiKeyOffset its first note
+    "granslicertrack": [
+        ("selcellpos", "0"),
+        ("celldisppos", "0"),
+        ("cellname", "Track 1"),
+        ("selseqpos", "0"),
+        ("seqplayenable", "1"),
+        ("trkgain", "0"),
+        ("trkpan", "0"),
+        ("trkmute", "0"),
+        ("trksolo", "0"),
+        ("trkfx1send", "0"),
+        ("trkfx2send", "0"),
+        ("midiinport", "0"),
+        ("midiinchan", "0"),
+        ("cc1inport", "0"),
+        ("cc1inchan", "0"),
+        ("cc2inport", "0"),
+        ("midioutport", "0"),
+        ("midioutchan", "0"),
+        ("padrowoffset", "0"),
+        ("outputbus", "0"),
+        ("uiPlayMode", "1"),
+        ("uiKeyOffset", "36"),
+    ],
 }
 
 SAMINST_PARAMS = [
@@ -133,6 +158,56 @@ LOOPINST_PARAMS = [
     ("cliplength", None),
 ]
 
+# The granslicer cell of a Shredder track, attribute order and defaults as in patches saved by the device.
+# gransplaymode 1 is Granular; cellmode is 2 in every Shredder patch.
+GRANSLICER_PARAMS = [
+    ("gaindb", "0"),
+    ("pitch", "0"),
+    ("panpos", "0"),
+    ("cellmode", "2"),
+    ("samtrigtype", "0"),
+    ("loopmode", "0"),
+    ("envattack", "0"),
+    ("envdecay", "0"),
+    ("envsus", "1000"),
+    ("envrel", "200"),
+    ("velamount", "0"),
+    ("outputbus", "0"),
+    ("polymodeslice", "0"),
+    ("chokegrp", "0"),
+    ("dualfilcutoff", "0"),
+    ("res", "500"),
+    ("fx1send", "0"),
+    ("fx2send", "0"),
+    ("overdrive", "0"),
+    ("lfowave", "0"),
+    ("lforate", "100"),
+    ("lfoamount", "1000"),
+    ("lfokeytrig", "0"),
+    ("lfobeatsync", "0"),
+    ("lforatebeatsync", "0"),
+    ("celldisppos", "0"),
+    ("actslice", "1"),
+    ("slicestepmode", "0"),
+    ("slicerquantsize", "13"),
+    ("beatcount", "0"),
+    ("playthru", "0"),
+    ("synctype", "6"),
+    ("slicepadstart", "1"),
+    ("slicersync", "0"),
+    ("slicescroll", "0"),
+    ("gransplaymode", "1"),
+    ("gransgrainsize", "500"),
+    ("gransgraindensity", "500"),
+    ("gransgrainjitter", "0"),
+    ("gransgrainwindow", "0"),
+    ("gransgraindetune", "0"),
+    ("gransgrainbeatsync", "0"),
+    ("granssyncrate", "0"),
+    ("gransspeed", "1000"),
+]
+MAX_SLICES = 128
+
 LOOPGROUP_PARAMS = [
     ("cellname", ""),
     ("lgindex", "0"),
@@ -165,6 +240,16 @@ _SAMTRACK_SEQ = [
 ]
 
 NOTESEQ_PARAMS = {
+    "granslicertrack": [
+        ("cellname", "Seq 1"),
+        ("notesteplen", "10"),
+        ("notestepcount", "16"),
+        ("notestepcountset", "1"),
+        ("seqstepmode", "1"),
+        ("celldisppos", "0"),
+        ("quantsizeseq", "1"),
+        ("uiseqknobmode", "2"),
+    ],
     "samtrack": _SAMTRACK_SEQ,
     "looptrack": _SAMTRACK_SEQ,
     "multisamtrack": [
@@ -189,11 +274,28 @@ def params(defaults: list[tuple[str, str]], values: dict[str, object] | None = N
     return f"<params {attrs}/>"
 
 
-def samasst_cell(values: dict[str, object], indent: str = "            ") -> list[str]:
+def slices_lines(positions: list[int] | None, indent: str) -> list[str]:
+    """The <slices> element of a samasst cell; positions in frames."""
+    if not positions:
+        return [f"{indent}<slices/>"]
+    return [f"{indent}<slices>", *(f'{indent}    <slice pos="{int(p)}"/>' for p in positions), f"{indent}</slices>"]
+
+
+def samasst_cell(
+    values: dict[str, object], indent: str = "            ", slices: list[int] | None = None
+) -> list[str]:
     return [
         f'{indent}<cell type="samasst">',
         f"{indent}    {params(SAMASST_PARAMS, values)}",
-        f"{indent}    <slices/>",
+        *slices_lines(slices, indent + "    "),
+        f"{indent}</cell>",
+    ]
+
+
+def granslicer_cell(values: dict[str, object], indent: str = "            ") -> list[str]:
+    return [
+        f'{indent}<cell type="granslicer">',
+        f"{indent}    {params(GRANSLICER_PARAMS, values)}",
         f"{indent}</cell>",
     ]
 
@@ -277,3 +379,21 @@ def loop_patch(track_values: dict[str, object], pads: dict[int, tuple[dict, dict
     for group in groups:
         after += loopgroup_cell(group)
     return document("looptrack", track_values, cells, after)
+
+
+def shredder_patch(track_values: dict[str, object], inst: dict[str, object], asset: dict, slices: list[int]) -> str:
+    """Shredder patch in the cell order the device saves: sequence, granslicer cell, then the WAV with its slices."""
+    indent = "            "
+    lines = [
+        "<document>",
+        '    <session version="1">',
+        '        <track type="granslicertrack">',
+        f"{indent}{params(TRACK_PARAMS['granslicertrack'], track_values)}",
+        *noteseq_cell("granslicertrack", indent),
+        *granslicer_cell({**inst, "celldisppos": 0}, indent),
+        *samasst_cell(asset, indent, slices),
+        "        </track>",
+        "    </session>",
+        "</document>",
+    ]
+    return XML_HEADER + "\n".join(lines) + "\n"

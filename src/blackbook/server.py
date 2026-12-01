@@ -147,6 +147,8 @@ class PadIn(BaseModel):
     params: dict[str, int] = Field(default_factory=dict)
     start: int | None = None
     length: int | None = None
+    # Shredder: slice positions in frames; None keeps the slices as they are
+    slices: list[int] | None = None
 
 
 class EditOpenIn(BaseModel):
@@ -164,7 +166,7 @@ class TrackChangeIn(BaseModel):
     midiinchan: int | None = None
     midioutchan: int | None = None
     sequences: list[dict] = Field(default_factory=list)
-    # None leaves the pads untouched; a list is the complete new pad set of a one-shot or loop track
+    # None leaves the pads untouched; a list is the complete new pad set of a one-shot, loop or Shredder track
     pads: list[PadIn] | None = None
     # Loop tracks: the eight loop groups; None leaves them untouched
     groups: list[LoopGroupIn] | None = None
@@ -610,6 +612,17 @@ def create_app(
                 return builder.plan_loop(card, builder.LoopSpec(body.name.strip(), body.tags, pads, groups), base)
             spec = builder.OneShotSpec(body.name.strip(), body.tags, pads, body.track_gain)
             return builder.plan_oneshot(card, spec, base)
+        if body.type == "shredder":
+            pad = next((p for p in body.pads if p.slot == 0), None)
+            shredder_pad = (
+                None
+                if pad is None
+                else builder.Pad(
+                    source=sources.resolve(pad.source) if pad.source else None, params=pad.params, slices=pad.slices
+                )
+            )
+            spec = builder.ShredderSpec(body.name.strip(), body.tags, shredder_pad, body.track_gain)
+            return builder.plan_shredder(card, spec, base)
         if body.type == "multisample":
             zones = [
                 builder.MultisampleZone(
@@ -1166,7 +1179,7 @@ def create_app(
 
     @app.get("/api/patch/load")
     def patch_load(ref: str) -> dict:
-        """Builder state of an existing one-shot, loop or multisample patch."""
+        """Builder state of an existing one-shot, loop, Shredder or multisample patch."""
         try:
             patch_dir = card.patch_dir(ref)
         except FileNotFoundError as exc:
@@ -1225,6 +1238,31 @@ def create_app(
             result.update(type=kind, pads=pads, missing=missing, adjusted=adjusted)
             if kind == "loop":
                 result["groups"] = loop_groups_of(all_cells)
+        elif track_type == "granslicertrack":
+            pads = []
+            missing = []
+            for i, cell in enumerate(all_cells):
+                if cell.type != "granslicer":
+                    continue
+                nxt = all_cells[i + 1] if i + 1 < len(all_cells) and all_cells[i + 1].type == "samasst" else None
+                filename = nxt.attrs.get("filename", "") if nxt else ""
+                if not filename or filename.endswith("\\"):
+                    continue
+                source = source_of(filename)
+                if source is None:
+                    missing.append(filename)
+                pads.append(
+                    {
+                        "slot": 0,
+                        "source": source,
+                        "filename": filename,
+                        "params": padparams.read(cell.attrs, "shredder"),
+                        "slices": patchedit.slice_positions(text[nxt.start : nxt.end]),
+                        "frames": wav_frames(source),
+                    }
+                )
+                break
+            result.update(type="shredder", pads=pads, missing=missing, adjusted=[])
         elif track_type == "multisamtrack":
             inst = next((c for c in all_cells if c.type == "saminst"), None)
             zones = []
@@ -1430,16 +1468,17 @@ def create_app(
     def track_pad_updates(
         text: str, index: int, pads: list[PadIn], project_dir: Path, copies: list[tuple[Path, Path]]
     ) -> dict[int, tuple[dict, dict]]:
-        """Pad changes of a one-shot or loop track in a project.
+        """Pad changes of a one-shot, loop or Shredder track in a project.
 
         Samples on the card are referenced where they are, relative to the card root. Samples from the
         inbox or a library are copied into the project folder and referenced as .\\name, like recordings.
         """
         track = next((tr for tr in projectseq.tracks(text) if tr.index == index), None)
         if track is None or track.type not in projectseq.PAD_TRACKS:
-            raise HTTPException(400, f"track {index} is not a one-shot or loop track")
+            raise HTTPException(400, f"track {index} is not a one-shot, loop or Shredder track")
         kind = projectseq.PAD_TRACKS[track.type][1]
         is_loop = kind == "loop"
+        is_shredder = kind == "shredder"
         existing = {p["slot"]: p for p in projectseq.pads_of(text, track)}
         used = {p.name.casefold() for p in project_dir.iterdir()} | {t.name.casefold() for _, t in copies}
         errors: list[str] = []
@@ -1447,11 +1486,11 @@ def create_app(
         listed = set()
         for pad in pads:
             listed.add(pad.slot)
-            if not 0 <= pad.slot <= 15:
+            if not 0 <= pad.slot <= (0 if is_shredder else 15):
                 raise HTTPException(400, f"invalid pad {pad.slot}")
             if pad.source is None:
                 continue
-            label = f"pad {builder.pad_number(pad.slot)}"
+            label = "Shredder" if is_shredder else f"pad {builder.pad_number(pad.slot)}"
             errors += padparams.validate(pad.params, label, kind)
             path = sources.resolve(pad.source)
             info = builder.check_wav(path, label, errors, [])
@@ -1460,9 +1499,12 @@ def create_app(
             old = existing.get(pad.slot)
             old_path = resolve_sample_reference(card.root, old["filename"], project_dir) if old else None
             same_file = old_path is not None and old_path.resolve() == path.resolve()
-            if is_loop:
-                # A loop pad plays the whole file, as on the device
-                inst = builder.loop_inst_values(pad.params, same_file)
+            slices = None
+            if is_shredder and pad.slices is not None:
+                slices = builder.check_slices(pad.slices, info.frames, errors, [])
+            if is_loop or is_shredder:
+                # Loop pads and Shredder tracks play the whole file, as on the device
+                inst = builder.loop_inst_values(pad.params, same_file) if is_loop else dict(pad.params)
                 start, length = 0, info.frames
             else:
                 inst = {"loopmodes": pad.loop_mode, **pad.params}
@@ -1472,7 +1514,10 @@ def create_app(
                 errors.append(f"{label}: start {start} and length {length} exceed the {info.frames} frames of the file")
                 continue
             if same_file:
-                updates[pad.slot] = (inst, {} if is_loop else {"samstart": start, "samlen": length})
+                sample: dict = {} if is_loop or is_shredder else {"samstart": start, "samlen": length}
+                if slices is not None:
+                    sample["slices"] = slices
+                updates[pad.slot] = (inst, sample)
                 continue
             if path.is_relative_to(card.root):
                 reference = join_reference(*path.relative_to(card.root).parts)
@@ -1485,13 +1530,16 @@ def create_app(
                 used.add(name.casefold())
                 copies.append((path, project_dir / name))
                 reference = ".\\" + name
-            updates[pad.slot] = (
-                inst,
-                {"filename": reference, "samstart": start, "samlen": length, "loopstart": 0, "loopend": info.frames},
-            )
+            sample = {"filename": reference, "samstart": start, "samlen": length, "loopstart": 0, "loopend": info.frames}
+            if is_shredder:
+                sample["slices"] = slices if slices is not None else [0]
+            updates[pad.slot] = (inst, sample)
         for slot, old in existing.items():
             if slot not in listed:
-                updates[slot] = ({}, {"filename": "", "samstart": 0, "samlen": 0, "loopstart": 0, "loopend": 0})
+                empty: dict = {"filename": "", "samstart": 0, "samlen": 0, "loopstart": 0, "loopend": 0}
+                if is_shredder:
+                    empty["slices"] = []
+                updates[slot] = ({}, empty)
         if errors:
             raise HTTPException(400, "; ".join(errors))
         return updates

@@ -1,0 +1,463 @@
+"use strict";
+
+// Shredder: one WAV with up to 128 slices, each played through the grain engine. In the builder and the
+// project's Shredder tab the track is held as pad 0 of the pad grid, with `slices` (positions in frames).
+// The grain rules are measured on the device (docs/card-format.md, section Slicer and Shredder).
+
+const SHREDDER_MAX_SLICES = 128;
+const SHREDDER_MIDI_SLICES = 92;
+const SHREDDER_TABS = ["Sound", "Grain", "Env/LFO", "WAV"];
+const SHREDDER_MAX_GRAINS = 16;
+// Sync Rate list (8 bars to 1/64) in quarter notes
+const SHREDDER_SYNC_QUARTERS = [32, 16, 8, 4, 2, 4 / 3, 1, 2 / 3, 1 / 2, 1 / 3, 1 / 4, 1 / 6, 1 / 8, 1 / 12, 1 / 16];
+
+function shredderGrainSeconds(size) { return 0.02 * Math.pow(2, 6.65 * (size ?? 500) / 1000); }
+
+function shredderIntervalSeconds(params, tempo) {
+  if (params.gransgrainbeatsync) return SHREDDER_SYNC_QUARTERS[params.granssyncrate ?? 0] * 60 / (tempo || 120);
+  return 0.0066 * Math.pow(2, 8.23 * (1 - (params.gransgraindensity ?? 500) / 1000));
+}
+
+// Full span around the play position that grains are taken from
+function shredderWindowSeconds(window) { const x = (window ?? 0) / 1000; return 38 * x * x * x; }
+
+// Grain length after the limit of 16 grains at once: longer grains are cut to 15 intervals
+function shredderGrainLength(params, interval) {
+  const length = shredderGrainSeconds(params.gransgrainsize);
+  return length / interval + 1 > SHREDDER_MAX_GRAINS ? (SHREDDER_MAX_GRAINS - 1) * interval : length;
+}
+
+function shredderSlices(pad) { return pad && pad.slices && pad.slices.length ? pad.slices : [0]; }
+
+// Frames a slice plays: to the next slice, with Play Thru to the end of the file
+function shredderSliceRange(pad, index, frames) {
+  const slices = shredderSlices(pad);
+  const start = Math.min(slices[index] ?? 0, Math.max(0, frames - 1));
+  const end = (pad.params || {}).playthru ? frames : Math.min(slices[index + 1] ?? frames, frames);
+  return [start, Math.max(start + 1, end)];
+}
+
+function shredderPad() { return state.pads[0] || null; }
+
+function shredderSelectedSlice() {
+  const count = shredderSlices(shredderPad()).length;
+  const index = state.selectedSlice ?? 0;
+  return Math.max(0, Math.min(count - 1, index));
+}
+
+// ---------- grain playback ----------
+
+const HANN = Float32Array.from({ length: 256 }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 255));
+const HANN_SECOND_HALF = HANN.slice(128);
+
+const shredderPlayer = {
+  voice: null,
+  buffers: new Map(),
+
+  get playing() { return this.voice !== null; },
+
+  playingSlice(pad) { return this.voice && this.voice.pad === pad ? this.voice.index : null; },
+
+  async buffer(ctx, source) {
+    const cached = this.buffers.get(source);
+    if (cached && cached.ctx === ctx) return cached.buffer;
+    const audio = await loadPcm(source);
+    const buffer = ctx.createBuffer(audio.channels.length, audio.channels[0].length, audio.rate);
+    audio.channels.forEach((data, c) => buffer.copyToChannel(data, c));
+    this.buffers.set(source, { ctx, buffer });
+    while (this.buffers.size > 3) this.buffers.delete(this.buffers.keys().next().value);
+    return buffer;
+  },
+
+  // A second start of the same slice stops it, as Toggle does on the device
+  async toggle(pad, index) {
+    if (this.voice && this.voice.pad === pad && this.voice.index === index) { this.stop(); return; }
+    await this.start(pad, index);
+  },
+
+  async start(pad, index) {
+    if (!pad || !pad.source) return;
+    this.stop();
+    stop();
+    wavePlayer.stop();
+    padPreview.stop();
+    const ctx = audioOut.context();
+    const voice = { pad, index, live: new Set(), timer: 0 };
+    this.voice = voice;
+    markShredderPlaying();
+    let buffer;
+    try { buffer = await this.buffer(ctx, pad.source); } catch (err) { if (this.voice === voice) this.stop(); toast(err.message, true); return; }
+    if (this.voice !== voice) return;
+    const params = { ...defaultPadParams(), ...(pad.params || {}) };
+    const fxInfo = padFxContext();
+    const [start, end] = shredderSliceRange(pad, index, buffer.length);
+    const when = ctx.currentTime + 0.03;
+    const bus = ctx.createGain();
+    fxEngine.connectVoice(ctx, bus, params, 1, fxInfo, when);
+    Object.assign(voice, {
+      ctx, buffer, params, bus, when, start, end, next: when, first: true,
+      speed: (params.gransspeed ?? 1000) / 1000,
+      pitch: Math.pow(2, (params.pitch || 0) / 1000 / 12),
+      interval: shredderIntervalSeconds(params, fxInfo.tempo),
+      jitter: (params.gransgrainjitter || 0) / 1000,
+      detune: (params.gransgraindetune || 0) / 1000,
+      window: shredderWindowSeconds(params.gransgrainwindow) * buffer.sampleRate,
+    });
+    voice.length = shredderGrainLength(params, voice.interval);
+    this.schedule(voice);
+    voice.timer = setInterval(() => this.schedule(voice), 25);
+    markPlaying();
+  },
+
+  // Grains are planned a little ahead: one interval apart, shifted by Jitter, read from the play position
+  // scattered by Window, detuned at random, each under a Hann window; the first grain is its second half
+  schedule(v) {
+    if (this.voice !== v) return;
+    const ctx = v.ctx;
+    const rate = v.buffer.sampleRate;
+    const horizon = ctx.currentTime + 0.15;
+    while (!v.done && v.next < horizon) {
+      const position = v.start + v.speed * (v.next - v.when) * rate;
+      if (v.speed > 0 && position >= v.end) { v.done = true; break; }
+      const shift = v.first ? 0 : (Math.random() * 2 - 1) * v.jitter * v.interval;
+      const at = Math.max(ctx.currentTime, v.next + shift);
+      const ratio = v.pitch * Math.pow(2, ((Math.random() * 2 - 1) * v.detune) / 12);
+      const length = v.first ? v.length / 2 : v.length;
+      const read = Math.min(Math.max(0, position + (Math.random() - 0.5) * v.window), v.buffer.length - 1);
+      const source = ctx.createBufferSource();
+      source.buffer = v.buffer;
+      source.playbackRate.value = ratio;
+      const gain = ctx.createGain();
+      gain.gain.value = 0;
+      gain.gain.setValueCurveAtTime(v.first ? HANN_SECOND_HALF : HANN, at, length);
+      source.connect(gain).connect(v.bus);
+      source.start(at, read / rate, length * ratio);
+      source.stop(at + length + 0.01);
+      v.live.add(source);
+      source.onended = () => {
+        v.live.delete(source);
+        gain.disconnect();
+        if (v.done && !v.live.size && this.voice === v) this.stop();
+      };
+      v.next += v.interval;
+      v.first = false;
+    }
+  },
+
+  // Read position of the playing slice in frames, for the playhead
+  position() {
+    const v = this.voice;
+    if (!v || !v.ctx) return null;
+    const elapsed = Math.max(0, v.ctx.currentTime - v.when);
+    return Math.min(v.end, v.start + v.speed * elapsed * v.buffer.sampleRate);
+  },
+
+  stop() {
+    const v = this.voice;
+    if (!v) return;
+    this.voice = null;
+    clearInterval(v.timer);
+    for (const source of v.live) { try { source.stop(); } catch (_) { /* not started yet */ } }
+    v.live.clear();
+    if (v.bus) setTimeout(() => v.bus.disconnect(), 50);
+    markShredderPlaying();
+    if (typeof markPlaying === "function") markPlaying();
+  },
+};
+
+function markShredderPlaying() {
+  const grid = document.getElementById("pads");
+  if (!grid || !grid.classList.contains("slices")) return;
+  const playing = shredderPlayer.playingSlice(shredderPad());
+  grid.querySelectorAll(".slice").forEach((node) => node.classList.toggle("playing", Number(node.dataset.index) === playing));
+}
+
+function playShredderSlice(index) {
+  const pad = shredderPad();
+  if (!pad || !pad.source) return;
+  shredderPlayer.toggle(pad, index ?? shredderSelectedSlice());
+}
+
+// ---------- slice grid ----------
+
+function setShredderSample(source) {
+  const old = shredderPad();
+  shredderPlayer.stop();
+  // A new WAV keeps the sound and grain settings and starts as one slice, as Paste does on the device
+  state.pads[0] = old
+    ? { ...old, source, filename: null, frames: null, slices: [0] }
+    : { source, params: defaultPadParams(), slices: [0], frames: null };
+  state.selectedPad = 0;
+  state.selectedSlice = 0;
+  renderPads();
+}
+
+function renderShredderGrid(grid) {
+  const pad = shredderPad();
+  state.selectedPad = 0;
+  grid.classList.add("slices");
+  let area;
+  if (!pad) {
+    area = el("div", { class: "slice-area empty muted" }, "Drop one WAV here. A Shredder plays one file, cut into up to 128 slices.");
+  } else {
+    const slices = shredderSlices(pad);
+    const selected = shredderSelectedSlice();
+    const playing = shredderPlayer.playingSlice(pad);
+    const cells = slices.map((pos, index) => el("button", {
+      class: "slice" + (index === selected ? " selected" : "") + (index === playing ? " playing" : "") + (index >= SHREDDER_MIDI_SLICES ? " beyond" : ""),
+      "data-index": String(index),
+      title: `Slice ${index + 1} at frame ${pos}` + (index >= SHREDDER_MIDI_SLICES ? ". MIDI notes do not reach it, only the grid." : `, MIDI note ${36 + index}`),
+      onclick: () => {
+        state.selectedSlice = index;
+        if (state.autoPreview) playShredderSlice(index); else shredderPlayer.stop();
+        renderPads();
+      },
+    }, String(index + 1)));
+    area = el("div", { class: "slice-area", title: "Drop a WAV here to replace the sample; the sound and grain settings stay" },
+      el("div", { class: "slice-file" + (pad.source ? "" : " err") },
+        pad.source ? baseName(pad.source) : `${pad.filename} (missing)`,
+        el("span", { class: "muted" }, ` · ${slices.length} slice${slices.length === 1 ? "" : "s"}`)),
+      ...cells);
+  }
+  makeDropTarget(area, (sources) => { if (sources.length) setShredderSample(sources[0]); });
+  grid.replaceChildren(area);
+}
+
+// ---------- WAV tab: slices on the waveform ----------
+
+// Positions where the level jumps up. A higher threshold keeps only the strongest attacks.
+function scanTransients(channels, rate, threshold) {
+  const hop = 256;
+  const frames = channels[0].length;
+  const count = Math.floor(frames / hop);
+  if (count < 3) return [0];
+  const level = new Float32Array(count);
+  for (let k = 0; k < count; k++) {
+    let sum = 0;
+    for (let f = k * hop; f < (k + 1) * hop; f++) {
+      let v = 0;
+      for (const ch of channels) v += ch[f];
+      sum += v * v;
+    }
+    level[k] = 10 * Math.log10(sum / hop / channels.length + 1e-12);
+  }
+  let loudest = -Infinity;
+  for (const v of level) if (v > loudest) loudest = v;
+  // Rise in dB over the quietest of the last four hops
+  // The file starts after silence, so a sound right at the start counts as an attack
+  const rise = new Float32Array(count);
+  for (let k = 0; k < count; k++) {
+    let before = k ? Infinity : -120;
+    for (let j = Math.max(0, k - 4); j < k; j++) before = Math.min(before, level[j]);
+    rise[k] = level[k] > loudest - 50 ? Math.max(0, level[k] - before) : 0;
+  }
+  const minRise = 3 + 27 * threshold;
+  const gap = Math.max(1, Math.round((0.05 * rate) / hop));
+  const peaks = [];
+  for (let k = 0; k < count; k++) {
+    if (rise[k] < minRise) continue;
+    if (peaks.length && k - peaks[peaks.length - 1].k < gap) {
+      if (rise[k] > peaks[peaks.length - 1].rise) peaks[peaks.length - 1] = { k, rise: rise[k] };
+      continue;
+    }
+    peaks.push({ k, rise: rise[k] });
+  }
+  const kept = peaks.length > SHREDDER_MAX_SLICES
+    ? [...peaks].sort((a, b) => b.rise - a.rise).slice(0, SHREDDER_MAX_SLICES)
+    : peaks;
+  const positions = kept.map((p) => Math.max(0, (p.k - 1) * hop)).sort((a, b) => a - b);
+  return positions.length ? positions : [0];
+}
+
+function gridSlices(frames, count) {
+  return Array.from({ length: count }, (_, i) => Math.round((i * frames) / count));
+}
+
+function shredderWavTab(pad) {
+  const canvas = el("canvas", { class: "pad-wave slice-wave" });
+  const info = el("span", { class: "muted" }, "Reading the file ...");
+  const posInput = el("input", { type: "number", min: 0, step: 1, class: "num", title: "Position of the selected slice in frames" });
+  const selInput = el("input", { type: "number", min: 1, step: 1, class: "num", title: "Selected slice" });
+  const countInput = el("input", { type: "number", min: 2, max: SHREDDER_MAX_SLICES, step: 1, value: state.shredderGridCount || 16, class: "num", title: "Number of equal slices" });
+  const thresholdInput = el("input", { type: "number", min: 0, max: 100, step: 1, value: state.shredderThreshold ?? 50, class: "num", title: "Higher finds only the strongest attacks, lower finds more" });
+  const warning = el("span", { class: "warn" });
+  let cues = [];
+  const cueButton = el("button", { class: "small", disabled: true, title: "Slices at the cue markers stored in the WAV (for example set in an audio editor)" }, "From WAV markers");
+  pad.slices = [...shredderSlices(pad)];
+
+  const view = new WaveView(canvas, {
+    mode: "slices",
+    snap: () => state.snapZero,
+    onChange: (what, frame) => {
+      if (what === "markers") {
+        state.selectedSlice = view.selectedMarker;
+        changed(false);
+      } else if (what === "click") {
+        const slices = pad.slices;
+        let index = 0;
+        while (index + 1 < slices.length && slices[index + 1] <= frame) index++;
+        state.selectedSlice = index;
+        view.selectedMarker = index;
+        view.draw();
+        sync();
+        renderGridOnly();
+      }
+    },
+  });
+  view.markers = pad.slices;
+  view.selectedMarker = shredderSelectedSlice();
+
+  const renderGridOnly = () => {
+    const grid = document.getElementById("pads");
+    if (grid) renderShredderGrid(grid);
+  };
+  const sync = () => {
+    const index = shredderSelectedSlice();
+    selInput.max = pad.slices.length;
+    selInput.value = index + 1;
+    posInput.value = pad.slices[index];
+    const n = pad.slices.length;
+    info.textContent = view.frames ? `${n} slice${n === 1 ? "" : "s"} · ${view.frames} frames, ${fmtTime(view.frames, view.rate)}` : info.textContent;
+    warning.textContent = n > SHREDDER_MIDI_SLICES ? `MIDI notes reach only the first ${SHREDDER_MIDI_SLICES} slices.` : "";
+  };
+  // Keeps the slices sorted and the selected one selected; the grid above follows
+  const changed = (resort = true) => {
+    const selectedPos = pad.slices[view.selectedMarker ?? 0];
+    if (resort) {
+      pad.slices = [...new Set(pad.slices)].sort((a, b) => a - b);
+      view.markers = pad.slices;
+      view.selectedMarker = Math.max(0, pad.slices.indexOf(selectedPos));
+    }
+    state.selectedSlice = view.selectedMarker ?? 0;
+    view.draw();
+    sync();
+    renderGridOnly();
+    if (typeof proj !== "undefined" && proj.padsOpen) { renderProjectHead(); schedulePadHistory(); }
+  };
+  const replaceAll = (positions, what) => {
+    pad.slices = positions.slice(0, SHREDDER_MAX_SLICES);
+    view.markers = pad.slices;
+    view.selectedMarker = 0;
+    changed();
+    toast(`${pad.slices.length} slices ${what}`);
+  };
+
+  selInput.addEventListener("change", () => {
+    view.selectedMarker = Math.max(0, Math.min(pad.slices.length - 1, Number(selInput.value) - 1));
+    changed(false);
+  });
+  posInput.addEventListener("change", () => {
+    const index = view.selectedMarker ?? 0;
+    pad.slices[index] = Math.max(0, Math.min(view.frames - 1, view.snapFrame(Math.round(Number(posInput.value) || 0))));
+    changed();
+  });
+
+  loadPcm(pad.source).then(({ rate, channels }) => {
+    if (shredderPad() !== pad) return;
+    view.setAudio(channels, rate);
+    pad.frames = view.frames;
+    sync();
+  }).catch((err) => { info.textContent = err.message; info.className = "err"; });
+  api("GET", "/api/wavinfo?src=" + encodeURIComponent(pad.source)).then((data) => {
+    cues = [...new Set(data.cues || [])].filter((c) => c < data.frames).sort((a, b) => a - b);
+    cueButton.disabled = !cues.length;
+    cueButton.title = cues.length ? `${cues.length} cue markers in the WAV become the slices` : "This WAV has no cue markers";
+  }).catch(() => {});
+  cueButton.addEventListener("click", () => replaceAll(cues, "from the WAV markers"));
+
+  // The playhead follows the read position while a slice of this pad plays
+  const follow = () => {
+    if (!canvas.isConnected) return;
+    const pos = shredderPlayer.playingSlice(pad) != null ? shredderPlayer.position() : null;
+    if (!wavePlayer.playing && view.playhead !== pos) {
+      view.playhead = pos;
+      if (pos != null && pad.params.slicescroll && (pos < view.viewStart || pos > view.viewEnd)) view.scroll(pos - view.viewStart);
+      view.draw();
+    }
+    requestAnimationFrame(follow);
+  };
+  requestAnimationFrame(follow);
+
+  const sliceParams = padParamsList().filter((p) => p.group === "WAV");
+  return [
+    el("div", { class: "wav-tools" },
+      el("button", { class: "small", title: "Play the selected slice through the grain engine", onclick: () => playShredderSlice(view.selectedMarker ?? 0) }, "▶ Slice"),
+      el("button", { class: "small", title: "Play the file from the cursor without grains, as touching the WAV view of the device", onclick: () => {
+        if (wavePlayer.playing) return wavePlayer.stop();
+        shredderPlayer.stop();
+        wavePlayer.play(view, view.cursor ?? 0, view.frames);
+      } }, "▶ From cursor"),
+      snapToggle(),
+      el("button", { class: "small", onclick: () => openAudioEditor(pad.source, { slot: 0 }) }, "Edit audio ..."),
+      info),
+    canvas,
+    el("div", { class: "wav-tools" },
+      el("button", { class: "small", title: "New slice at the cursor; click the waveform to set the cursor", onclick: () => {
+        if (pad.slices.length >= SHREDDER_MAX_SLICES) { toast(`A Shredder holds at most ${SHREDDER_MAX_SLICES} slices`, true); return; }
+        const at = view.snapFrame(view.cursor ?? 0);
+        if (pad.slices.includes(at)) return;
+        pad.slices.push(at);
+        view.selectedMarker = pad.slices.length - 1;
+        changed();
+      } }, "Add"),
+      el("button", { class: "small", title: "Delete the selected slice; it merges into the slice before it", onclick: () => {
+        if (pad.slices.length <= 1) return;
+        const index = view.selectedMarker ?? 0;
+        pad.slices.splice(index, 1);
+        view.selectedMarker = Math.max(0, index - 1);
+        changed();
+      } }, "Delete"),
+      el("button", { class: "small", title: "Remove every slice; one slice covers the whole file", onclick: () => replaceAll([0], "left: one slice over the whole file") }, "Clear slices"),
+      el("span", { class: "sep" }),
+      el("label", { class: "inline" }, "Count ", countInput),
+      el("button", { class: "small", title: "Divide the file into equal slices, replacing all slices", onclick: () => {
+        const count = Math.max(2, Math.min(SHREDDER_MAX_SLICES, Math.round(Number(countInput.value) || 16)));
+        state.shredderGridCount = count;
+        if (!view.frames) return;
+        replaceAll(gridSlices(view.frames, count).map((f, i) => (i ? view.snapFrame(f) : 0)), "on a grid");
+      } }, "Grid"),
+      el("label", { class: "inline" }, "Threshold (%) ", thresholdInput),
+      el("button", { class: "small", title: "Find the attacks in the file and put a slice on each, replacing all slices", onclick: () => {
+        const threshold = Math.max(0, Math.min(100, Number(thresholdInput.value) || 0));
+        state.shredderThreshold = threshold;
+        if (!view.frames) return;
+        replaceAll(scanTransients(view.channels, view.rate, threshold / 100).map((f) => view.snapFrame(f)), "found");
+      } }, "Scan"),
+      cueButton),
+    el("div", { class: "pad-form" },
+      el("label", {}, "Sel Slice", selInput),
+      el("label", {}, "Slice Pos (frames)", posInput),
+      sliceParams.map((p) => paramControl(pad, p)),
+      warning),
+    el("p", { class: "muted hint-small" }, "Each white line starts a slice, its number sits on the flag. Click the waveform to set the cursor and select the slice under it, drag a line to move it. Slice n plays from MIDI note 35 + n (C2 is slice 1). Play Thru lets a slice run on into the next ones; Scroll makes the waveform follow the playhead. The WAV itself is not changed."),
+  ];
+}
+
+// ---------- Grain tab ----------
+
+function drawGrains(svg, params) {
+  const w = 300, h = 90, top = 8, bottom = h - 6;
+  const tempo = padFxContext().tempo;
+  const interval = shredderIntervalSeconds(params, tempo);
+  const length = shredderGrainLength(params, interval);
+  // One second, or three grains when they are further apart
+  const span = Math.max(1, 3 * interval + length);
+  const x = (s) => (s / span) * w;
+  const shapes = [svgEl("line", { x1: 0, y1: bottom, x2: w, y2: bottom, class: "gaxis" })];
+  const count = Math.min(200, Math.ceil(span / interval) + 1);
+  for (let i = 0; i < count; i++) {
+    const t0 = i * interval;
+    if (t0 > span) break;
+    const points = [];
+    for (let j = 0; j <= 24; j++) {
+      const u = j / 24;
+      points.push(`${x(t0 + u * length)},${bottom - (0.5 - 0.5 * Math.cos(2 * Math.PI * u)) * (bottom - top)}`);
+    }
+    shapes.push(svgEl("polyline", { points: points.join(" "), class: "gline" }));
+  }
+  svg.replaceChildren(...shapes);
+  const at = Math.min(SHREDDER_MAX_GRAINS, Math.ceil(length / interval));
+  const windowSpan = shredderWindowSeconds(params.gransgrainwindow);
+  return `Grains of ${fmtSec(length)} every ${fmtSec(interval)}${params.gransgrainbeatsync ? ` (${tempo} BPM)` : ""}, up to ${at} at once`
+    + (windowSpan > 0 ? ` · taken from ±${fmtSec(windowSpan / 2)} around the play position` : "");
+}

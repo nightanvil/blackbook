@@ -9,7 +9,7 @@ const state = {
   roots: [],
   browse: { root: "card", path: "Samples", entries: [] },
   buildType: "oneshot",
-  padParamsByType: { oneshot: [], loop: [] },
+  padParamsByType: { oneshot: [], loop: [], shredder: [] },
   pads: {},
   // Loop groups of a loop patch; null follows the top row of pads as the device seeds them
   loopGroups: null,
@@ -332,6 +332,7 @@ function stopAll() {
   stop();
   wavePlayer.stop();
   padPreview.stop();
+  shredderPlayer.stop();
   if (groupPreview.index != null) { groupPreview.stop(); renderLoopGroups(); }
   if (seqPlayer.playing) { seqPlayer.stop(); renderSequencer(); }
   fxEngine.silence();
@@ -733,7 +734,7 @@ async function showPatch(ref) {
     )
   );
 
-  const editable = summary && ["OneShots", "SampInst", "Loops"].includes(summary.type);
+  const editable = summary && ["OneShots", "SampInst", "Loops", "Shredder"].includes(summary.type);
   const deleteButton = isUser
     ? el("button", { class: "danger", title: "Delete this patch from the card", onclick: (ev) => busyWhile(ev.currentTarget, () => deletePatch(ref)) }, "Delete")
     : null;
@@ -943,7 +944,14 @@ function buildBody() {
     base_ref: state.baseRef,
     mode: state.mode,
   };
-  if (state.buildType === "oneshot" || state.buildType === "loop") {
+  if (state.buildType === "shredder") {
+    const known = new Set(padParamsList().map((p) => p.key));
+    const pad = state.pads[0];
+    body.pads = pad ? [{
+      slot: 0, source: pad.source, slices: pad.source ? shredderSlices(pad) : null,
+      params: Object.fromEntries(Object.entries(pad.params || {}).filter(([k]) => known.has(k))),
+    }] : [];
+  } else if (state.buildType === "oneshot" || state.buildType === "loop") {
     // Only parameters of this patch type, a pad pasted from the other type may carry more
     const known = new Set(padParamsList().map((p) => p.key));
     const isLoop = state.buildType === "loop";
@@ -1066,6 +1074,13 @@ document.getElementById("plan-apply").addEventListener("click", async () => {
 
 function renderPads() {
   const grid = document.getElementById("pads");
+  if (padKind() === "shredder") {
+    renderShredderGrid(grid);
+    renderPadEditor();
+    renderLoopGroups();
+    return;
+  }
+  grid.classList.remove("slices");
   grid.replaceChildren(
     ...Array.from({ length: 16 }, (_, slot) => {
       const pad = state.pads[slot];
@@ -1136,7 +1151,7 @@ function renderPads() {
 // Green play sign behind the pad number while the pad or a loop group with it sounds
 function markPadsPlaying() {
   const grid = document.getElementById("pads");
-  if (!grid) return;
+  if (!grid || grid.classList.contains("slices")) return;
   [...grid.children].forEach((node, slot) => {
     const pad = state.pads[slot];
     const playing = !!pad && (padPreview.pad === pad || groupPreview.slots.has(slot));
@@ -1208,7 +1223,7 @@ function setPadParam(pad, key, value) {
 // Pad type of the pad grid: the project's Pads tab edits the type of its track, the builder its own type
 function padKind() {
   if (typeof proj !== "undefined" && proj.padsOpen) return proj.padsOpen.kind;
-  return state.buildType === "loop" ? "loop" : "oneshot";
+  return state.buildType === "loop" || state.buildType === "shredder" ? state.buildType : "oneshot";
 }
 
 function padParamsList() { return state.padParamsByType[padKind()] || []; }
@@ -1683,7 +1698,7 @@ async function loadBuilderFxFrom(name) {
 function renderBuilderFx() {
   const box = document.getElementById("b-masterfx");
   if (!box) return;
-  box.hidden = !(state.buildType === "oneshot" || state.buildType === "loop");
+  box.hidden = !["oneshot", "loop", "shredder"].includes(state.buildType);
   if (box.hidden) return;
   const fx = builderFx();
   if (!state.projects) api("GET", "/api/projects").then((list) => { state.projects = list; renderBuilderFx(); }).catch(() => {});
@@ -1708,6 +1723,7 @@ function renderBuilderFx() {
 
 async function previewPad(pad) {
   if (!pad || !pad.source) return;
+  if (padKind() === "shredder") { playShredderSlice(); return; }
   // A second click on the same pad stops it, another pad takes over
   const same = padPreview.pad === pad;
   padPreview.stop();
@@ -1814,8 +1830,10 @@ function drawLfo(svg, params) {
 function refreshPadGraphics(pad) {
   const env = document.getElementById("env-graph");
   const lfo = document.getElementById("lfo-graph");
+  const grains = document.getElementById("grain-graph");
   if (env) document.getElementById("env-caption").textContent = drawEnvelope(env, pad.params);
   if (lfo) drawLfo(lfo, pad.params);
+  if (grains) document.getElementById("grain-caption").textContent = drawGrains(grains, pad.params);
 }
 
 // Graph at the top of a section of the Env/LFO tab
@@ -1823,6 +1841,7 @@ function sectionGraphic(section) {
   const graph = (id) => svgEl("svg", { id, viewBox: "0 0 300 90", preserveAspectRatio: "none", class: "pgraph" });
   if (section === "Envelope") return el("figure", {}, graph("env-graph"), el("figcaption", { id: "env-caption", class: "muted" }));
   if (section === "LFO") return el("figure", {}, graph("lfo-graph"), el("figcaption", { class: "muted" }, "Shape and depth"));
+  if (section === "Main" && padKind() === "shredder") return el("figure", {}, graph("grain-graph"), el("figcaption", { id: "grain-caption", class: "muted" }));
   return null;
 }
 
@@ -1849,9 +1868,13 @@ function copyPad(slot) {
 function clearPad(slot) {
   const pad = state.pads[slot];
   if (!pad) return;
-  state.padClipboard = structuredClone(pad);
   delete state.pads[slot];
-  toast(`Pad ${padNumber(slot)} cleared. Paste brings it back.`);
+  if (padKind() === "shredder") {
+    toast("Sample removed from the Shredder");
+  } else {
+    state.padClipboard = structuredClone(pad);
+    toast(`Pad ${padNumber(slot)} cleared. Paste brings it back.`);
+  }
   renderPads();
 }
 
@@ -1884,7 +1907,7 @@ document.addEventListener("keydown", (ev) => {
 // Tab and Shift+Tab inside the pad grid or pad editor go to the next or previous pad with a sample, the same
 // control stays focused
 document.addEventListener("keydown", (ev) => {
-  if (ev.key !== "Tab" || ev.ctrlKey || ev.altKey || ev.metaKey) return;
+  if (ev.key !== "Tab" || ev.ctrlKey || ev.altKey || ev.metaKey || padKind() === "shredder") return;
   const box = document.getElementById("b-oneshot");
   if (!box || box.hidden || !box.contains(document.activeElement) || document.querySelector("dialog[open]")) return;
   const filled = PAD_SLOTS_BY_NUMBER.filter((s) => state.pads[s]);
@@ -1904,8 +1927,14 @@ document.addEventListener("keydown", (ev) => {
 
 function renderPadEditor() {
   const panel = document.getElementById("pad-editor");
+  const shredder = padKind() === "shredder";
+  if (shredder) state.selectedPad = 0;
   const slot = state.selectedPad;
   const pad = slot != null ? state.pads[slot] : null;
+  if (!pad && shredder) {
+    fill(panel, el("span", { class: "muted" }, "Drop a WAV onto the slice grid above."));
+    return;
+  }
   if (!pad) {
     fill(panel,
       el("span", { class: "muted" }, slot == null ? "Select a pad." : `Pad ${padNumber(slot)} is empty. Drop a WAV onto it.`),
@@ -1917,18 +1946,24 @@ function renderPadEditor() {
 
   if (!pad.source) {
     panel.replaceChildren(
-      el("strong", {}, `Pad ${padNumber(slot)}: ${pad.filename}`),
-      el("p", { class: "err" }, "The file of this pad is missing on the card. The pad stays unchanged unless you drop a new sample onto it or clear it."),
+      el("strong", {}, shredder ? `Shredder: ${pad.filename}` : `Pad ${padNumber(slot)}: ${pad.filename}`),
+      el("p", { class: "err" }, shredder
+        ? "The sample of this Shredder is missing on the card. It stays unchanged unless you drop a new WAV onto the slice grid or clear it."
+        : "The file of this pad is missing on the card. The pad stays unchanged unless you drop a new sample onto it or clear it."),
       el("button", { class: "small", onclick: () => clearPad(slot) }, "Clear"));
     return;
   }
 
   pad.params = { ...defaultPadParams(), ...(pad.params || {}) };
-  const tab = state.padTab || "Sound";
+  const tabs = shredder ? SHREDDER_TABS : PAD_TABS;
+  const tab = tabs.includes(state.padTab) ? state.padTab : "Sound";
   const isLoop = padKind() === "loop";
   let content;
   if (tab === "WAV") {
-    content = isLoop ? loopWavTab(pad, slot) : wavTab(pad, slot);
+    content = shredder ? shredderWavTab(pad) : isLoop ? loopWavTab(pad, slot) : wavTab(pad, slot);
+  } else if (shredder) {
+    const visible = padParamsList().filter((p) => p.group === tab && (!p.when || (pad.params[p.when[0]] ?? 0) === p.when[1]));
+    content = [padControls(pad, visible), el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, SHREDDER_HINTS[tab])];
   } else {
     const visible = padParamsList().filter((p) => p.group === tab && (!p.when || (pad.params[p.when[0]] ?? 0) === p.when[1]));
     content = [padControls(pad, visible)];
@@ -1942,25 +1977,32 @@ function renderPadEditor() {
     }
   }
 
+  const clipboard = shredder ? null : state.padClipboard;
   fill(panel,
     el("div", { class: "pad-head" },
       el("span", { class: "pad-title" },
-        el("strong", {}, `Pad ${padNumber(slot)}: ${baseName(pad.source)}`),
+        el("strong", {}, shredder ? `Shredder: ${baseName(pad.source)}` : `Pad ${padNumber(slot)}: ${baseName(pad.source)}`),
         selectedPads().length > 1
           ? el("span", { class: "warn" }, `${selectedPads().length} pads selected (${selectedPads().map((p) => padNumber(Number(Object.keys(state.pads).find((k) => state.pads[k] === p)))).join(", ")}): changes apply to all of them. Click a pad without Ctrl to select one again.`)
           : el("span", { class: "muted path" }, sourcePath(pad.source))),
       el("span", {},
-        el("button", { class: "small", title: isLoop ? "Preview the loop with level, pitch, pan, delay and reverb" : "Preview with level, pitch, pan, reverse, start, length, delay and reverb", onclick: () => previewPad(pad) }, "▶"), " ",
-        el("button", { class: "small", title: "Copy pad with all settings (Ctrl+C)", onclick: () => copyPad(slot) }, "Copy"), " ",
-        state.padClipboard ? el("button", { class: "small", title: `Replace this pad with ${clipboardLabel()} (Ctrl+V)`, onclick: () => pastePad(slot) }, "Paste") : null,
-        state.padClipboard ? " " : null,
-        el("button", { class: "small", title: "Remove the sample from this pad; Paste brings it back (Ctrl+X)", onclick: () => clearPad(slot) }, "Clear"))),
-    el("div", { class: "tabs" }, PAD_TABS.map((name) =>
+        el("button", { class: "small", title: shredder ? `Play slice ${shredderSelectedSlice() + 1} through the grain engine; a second click stops it` : isLoop ? "Preview the loop with level, pitch, pan, delay and reverb" : "Preview with level, pitch, pan, reverse, start, length, delay and reverb", onclick: () => previewPad(pad) }, "▶"), " ",
+        shredder ? null : el("button", { class: "small", title: "Copy pad with all settings (Ctrl+C)", onclick: () => copyPad(slot) }, "Copy"), shredder ? null : " ",
+        clipboard ? el("button", { class: "small", title: `Replace this pad with ${clipboardLabel()} (Ctrl+V)`, onclick: () => pastePad(slot) }, "Paste") : null,
+        clipboard ? " " : null,
+        el("button", { class: "small", title: shredder ? "Remove the sample from the Shredder" : "Remove the sample from this pad; Paste brings it back (Ctrl+X)", onclick: () => { if (shredder) shredderPlayer.stop(); clearPad(slot); } }, "Clear"))),
+    el("div", { class: "tabs" }, tabs.map((name) =>
       el("button", { class: name === tab ? "active" : "", onclick: () => { state.padTab = name; renderPadEditor(); } }, name))),
     ...content,
   );
-  if (tab === "Env/LFO") refreshPadGraphics(pad);
+  if (tab === "Env/LFO" || tab === "Grain") refreshPadGraphics(pad);
 }
+
+const SHREDDER_HINTS = {
+  Sound: "Level, pitch, pan, filter and drive apply to every slice. Poly sets how many slices play at once. ▶ plays the selected slice through the grain engine with these settings, the envelope and the sends (FX button and top bar for delay and reverb; modelled on recordings of the device).",
+  Grain: "Grain Size, Density, Jitter, Detune and Window follow measurements of the device: grains last 20 ms to 2 s, start 2 s to 6.6 ms apart, each under a smooth window, at most 16 at once. Window reaches up to ±19 s at 100 %, much further than the manual says. Speed moves the play position through the slice, 0 % stands still. Beat Sync and Sync Rate are not on the screens of the device, it plays them: the grains then start on the tempo instead of Density.",
+  "Env/LFO": "Times and curve shapes of the envelope are measured on the device. ▶ plays attack, decay and sustain; release and LFO are heard on the device only.",
+};
 
 // ---------- builder: multisample ----------
 
@@ -2249,13 +2291,22 @@ function selectBuildType(type) {
   state.buildType = type;
   document.getElementById("view-build").dataset.type = type;
   document.querySelectorAll(".builder-head .seg button").forEach((b) => b.classList.toggle("active", b.dataset.type === type));
-  const padded = type === "oneshot" || type === "loop";
+  const padded = type === "oneshot" || type === "loop" || type === "shredder";
   // While the project's Pads tab holds the pad grid, Build gets it back on closing
   if (!(typeof proj !== "undefined" && proj.padsOpen)) document.getElementById("b-oneshot").hidden = !padded;
   document.getElementById("b-multisample").hidden = type !== "multisample";
   document.getElementById("b-loopgroups").hidden = type !== "loop";
   renderBuilderFx();
   if (padded && padKind() !== before) {
+    shredderPlayer.stop();
+    padPreview.stop();
+    if (padKind() === "shredder") {
+      // A Shredder plays one WAV: the selected pad, or the first one with a sample, becomes its sample
+      const keep = state.pads[state.selectedPad] || PAD_SLOTS_BY_NUMBER.map((s) => state.pads[s]).find(Boolean);
+      state.pads = keep ? { 0: { ...keep, slices: [0], start: null, length: null } } : {};
+      state.selectedPad = 0;
+      state.selectedSlice = 0;
+    }
     // The samples stay on their pads; only the sound settings carry over, launch and loop settings start fresh
     const sound = new Set(padParamsList().filter((p) => p.group === "Sound").map((p) => p.key));
     Object.values(state.pads).forEach((pad) => {
@@ -2304,6 +2355,8 @@ function resetBuilder() {
   state.zones = [];
   state.loopGroups = null;
   state.selectedPad = null;
+  state.selectedSlice = 0;
+  shredderPlayer.stop();
   state.buildTags.clear();
   document.getElementById("b-name").value = "";
   tagChips(document.getElementById("b-tags"), state.buildTags);
@@ -2344,7 +2397,8 @@ async function loadIntoBuilder(ref, mode, switchView = true, acknowledged = fals
   tagChips(document.getElementById("b-tags"), state.buildTags);
   document.getElementById("b-name").value = mode === "edit" ? data.name : data.name + " copy";
   selectBuildType(data.type);
-  if (data.type === "oneshot" || data.type === "loop") {
+  if (data.type === "oneshot" || data.type === "loop" || data.type === "shredder") {
+    state.selectedSlice = 0;
     state.pads = {};
     data.pads.forEach((p) => { state.pads[p.slot] = p; });
     state.loopGroups = data.type === "loop" ? data.groups : null;
@@ -3295,8 +3349,9 @@ async function start() {
   setupAudioControls();
   renderBuilderFx();
   const info = await api("GET", "/api/info");
-  const [oneshotParams, loopParams] = await Promise.all([api("GET", "/api/padparams?kind=oneshot"), api("GET", "/api/padparams?kind=loop")]);
-  state.padParamsByType = { oneshot: oneshotParams, loop: loopParams };
+  const [oneshotParams, loopParams, shredderParams] = await Promise.all(
+    ["oneshot", "loop", "shredder"].map((kind) => api("GET", "/api/padparams?kind=" + kind)));
+  state.padParamsByType = { oneshot: oneshotParams, loop: loopParams, shredder: shredderParams };
   state.padSelection = new Set();
   state.roots = info.roots;
   state.cardPath = info.card;

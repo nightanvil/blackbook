@@ -16,6 +16,7 @@ from . import templates
 
 CELL_RE = re.compile(r'(?P<indent>[ \t]*)<cell type="(?P<type>\w+)">.*?</cell>[ \t]*\r?\n?', re.DOTALL)
 PARAMS_RE = re.compile(r"<params\b[^>]*?/>", re.DOTALL)
+SLICES_RE = re.compile(r"(?P<indent>[ \t]*)(?:<slices\s*/>|<slices>.*?</slices>)", re.DOTALL)
 ATTR_RE = re.compile(r'(\w+)="([^"]*)"')
 
 
@@ -45,6 +46,15 @@ def cells(text: str) -> list[Cell]:
                 Cell(m.group("type"), m.start(), m.end(), m.group("indent"), p.start(), p.end(), parse_attrs(p.group()))
             )
     return result
+
+
+SLICE_POS_RE = re.compile(r'<slice\b[^>]*?\bpos="(\d+)"')
+
+
+def slice_positions(cell_text: str) -> list[int]:
+    """Slice positions in frames from the <slices> element of a samasst cell, in file order."""
+    m = SLICES_RE.search(cell_text)
+    return [int(v) for v in SLICE_POS_RE.findall(m.group())] if m else []
 
 
 def set_attrs(params_text: str, values: dict[str, object]) -> str:
@@ -82,6 +92,19 @@ class Editor:
     def insert(self, position: int, text: str) -> None:
         self._replacements.append((position, position, text))
 
+    def set_slices(self, cell: Cell, positions: list[int]) -> None:
+        """Replace the <slices> element of a samasst cell, or add one after its params."""
+        m = SLICES_RE.search(self.text, cell.params_end, cell.end)
+        if m is not None:
+            indent = m.group("indent")
+            new = "\n".join(templates.slices_lines(positions, indent))
+            if new != m.group():
+                self._replacements.append((m.start(), m.end(), new))
+            return
+        line_start = self.text.rfind("\n", 0, cell.params_start) + 1
+        indent = self.text[line_start : cell.params_start]
+        self.insert(cell.params_end, "\n" + "\n".join(templates.slices_lines(positions, indent)))
+
     def result(self) -> str:
         text = self.text
         # Apply from the end so earlier offsets stay valid; inserts at equal positions keep their order
@@ -96,11 +119,15 @@ def edit_oneshot(
 ) -> tuple[str, list[str]]:
     """updates maps celldisppos to (instrument values, samasst values).
 
-    inst_type is saminst for one-shot tracks and loopinst for loop tracks.
+    inst_type is saminst for one-shot tracks, loopinst for loop tracks and granslicer for Shredder tracks.
+    The samasst values may hold "slices", a list of slice positions in frames that replaces the <slices> element.
     """
     editor = Editor(text)
     errors: list[str] = []
-    new_inst = templates.loopinst_cell if inst_type == "loopinst" else templates.saminst_cell
+    new_inst = {
+        "loopinst": templates.loopinst_cell,
+        "granslicer": templates.granslicer_cell,
+    }.get(inst_type, templates.saminst_cell)
     slots = {}
     for i, cell in enumerate(editor.cells):
         if cell.type == inst_type and "celldisppos" in cell.attrs:
@@ -113,6 +140,8 @@ def edit_oneshot(
     new_cells: list[str] = []
 
     for slot, (inst_values, asst_values) in sorted(updates.items()):
+        asst_values = dict(asst_values)
+        slices = asst_values.pop("slices", None)
         if slot not in slots:
             if not asst_values.get("filename"):
                 continue
@@ -122,16 +151,18 @@ def edit_oneshot(
             new_cells += new_inst(
                 {k: v for k, v in inst_values.items() if v is not None} | {"celldisppos": slot}, anchor.indent
             )
-            new_cells += templates.samasst_cell(asst_values, anchor.indent)
+            new_cells += templates.samasst_cell(asst_values, anchor.indent, slices)
             continue
         inst, asst = slots[slot]
         editor.update_params(inst, inst_values)
-        if asst_values:
+        if asst_values or slices is not None:
             if asst is None:
-                lines = templates.samasst_cell(asst_values, inst.indent)
+                lines = templates.samasst_cell(asst_values, inst.indent, slices)
                 editor.insert(inst.end, "\n".join(lines) + "\n")
             else:
                 editor.update_params(asst, asst_values)
+                if slices is not None:
+                    editor.set_slices(asst, slices)
     if new_cells:
         editor.insert(anchor.end, "\n".join(new_cells) + "\n")
     return editor.result(), errors
@@ -215,7 +246,7 @@ def set_track_params(text: str, values: dict[str, object]) -> str:
 
 
 CELL_TYPE_RE = re.compile(r'<cell type="(\w+)">')
-LABELS = {"noteseq": "sequence", "loopgroup": "loop group", "samasst": "sample"}
+LABELS = {"noteseq": "sequence", "loopgroup": "loop group", "samasst": "sample", "granslicer": "shredder"}
 # Names of the patch's own settings (the track params of patch.xml) as the user knows them
 PATCH_ATTR_NAMES = {"cellname": "name"}
 
@@ -247,6 +278,8 @@ def _line_labels(text: str) -> list[str]:
                 current = current if current.startswith("pad") else "sample"
             else:
                 current = LABELS.get(cell, cell)
+        elif cell == "samasst" and "<slice" in line:
+            current = "slices"
         labels.append(current)
         if "</cell>" in line:
             cell = None
