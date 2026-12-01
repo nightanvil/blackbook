@@ -886,5 +886,6 @@ input[type="number"]:focus { cursor: text; }
 
 .cc-badge { display: none; font-size: 10px; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
 body.cc-on .cc-badge { display: block; }
+body.cc-on .cc-badge.none { color: var(--muted, #888); opacity: .5; }
 label > .cc-badge { margin-top: 2px; }
 .iconbtn[aria-pressed="true"] { color: var(--accent); }

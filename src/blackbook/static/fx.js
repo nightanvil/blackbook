@@ -572,7 +572,7 @@ const MIX_CONTROLS = [
 
 // One control; values holds XML values, onChange(key, xml, final) is called while dragging and at the end
 function fxControl(def, values, defaults, onChange, resetPrefix) {
-  return ccTag(fxControlBase(def, values, defaults, onChange, resetPrefix), resetPrefix.startsWith("mix:") ? ccForMixer(def.key) : "");
+  return ccTag(fxControlBase(def, values, defaults, onChange, resetPrefix), resetPrefix.startsWith("mix:") ? ccForMixer(def.key) : null);
 }
 
 function fxControlBase(def, values, defaults, onChange, resetPrefix) {

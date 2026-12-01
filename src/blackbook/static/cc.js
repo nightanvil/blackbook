@@ -73,6 +73,10 @@ function ccForMixer(key) {
 
 // Adds the badge to a control; the CSS class cc-on on the body shows it
 function ccTag(control, text) {
-  if (text) control.append(Object.assign(document.createElement("span"), { className: "cc-badge", textContent: text, title: "MIDI CC number of the blackbox" }));
+  if (text === null) return control;
+  // Controls without a CC get an empty badge so the rows of neighbours stay level
+  const badge = Object.assign(document.createElement("span"), { className: text ? "cc-badge" : "cc-badge none", textContent: text || "–" });
+  badge.title = text ? "MIDI CC number of the blackbox" : "No MIDI CC for this control";
+  control.append(badge);
   return control;
 }
