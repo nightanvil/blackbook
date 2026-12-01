@@ -610,9 +610,15 @@ function fxPanel(fx, onChange, redraw, resetPrefix) {
         onChange(final);
         if (def.kind !== "number") redraw();
       }, `${resetPrefix}:${name}`));
-    return el("div", { class: "fx-group" }, el("h4", {}, title), el("div", { class: "pad-form" }, controls));
+    const switches = controls.filter((c) => c.classList.contains("check"));
+    const dials = controls.filter((c) => !c.classList.contains("check"));
+    dials.forEach((c) => { if (c.tagName === "LABEL") c.classList.add("enc"); });
+    return el("section", { class: "psection" }, el("h4", {}, title),
+      el("div", { class: "psection-body" },
+        switches.length ? el("div", { class: "pad-form" }, switches) : null,
+        el("div", { class: "pad-form fx-dials" }, dials)));
   };
-  return el("div", { class: "fx-groups", title: FX_APPROX_NOTE }, group("delay", "Delay"), group("reverb", "Reverb"));
+  return el("div", { class: "psections fx-groups", title: FX_APPROX_NOTE }, group("delay", "Delay"), group("reverb", "Reverb"));
 }
 
 // Voices that follow edits of their pad while they sound. Every change in a pad editor calls
