@@ -753,13 +753,13 @@ function renderTracks() {
 
 function selectTrack(i) {
   if (proj.track === i) return;
-  seqPlayer.stop();
+  // Project play goes on while another track is looked at; a single track stops
+  if (!seqPlayer.project) seqPlayer.stop();
   if (proj.padsOpen) closePads();
   proj.euclid = null;
   proj.track = i;
   proj.selected = null;
-  const first = currentTrack().sequences.find((s) => s.events.length) || currentTrack().sequences[0];
-  proj.slot = first ? first.slot : 0;
+  proj.slot = playSlot(currentTrack());
   renderTracks();
   renderProjectBody();
 }
@@ -768,8 +768,11 @@ function selectSlot(slot) {
   if (proj.euclid) closeEuclid(true);
   if (proj.human) closeHumanize(true);
   proj.slot = slot;
+  currentTrack().playSlot = slot;
   proj.selected = null;
-  if (seqPlayer.playing) seqPlayer.restart();
+  // A single track starts the new sequence at once; in project play it takes over at the end of the
+  // running pass, as a sequence launched on the device waits for its quant
+  if (seqPlayer.playing && !seqPlayer.project) seqPlayer.restart();
   renderSequencer();
 }
 
@@ -795,14 +798,13 @@ const HUMANIZE_ICON = '<svg viewBox="0 0 14 14" width="14" height="14"><path d="
 // Muting and solo only affect listening here, per track; nothing of it is written to the card
 const EUCLID_ICON = '<svg viewBox="0 0 14 14" width="14" height="14"><circle cx="7" cy="7" r="4.6" fill="none" stroke="currentColor" stroke-opacity=".45" stroke-width="1.2"/><circle cx="7" cy="2.4" r="1.7" fill="currentColor"/><circle cx="11" cy="9.3" r="1.7" fill="currentColor"/><circle cx="3" cy="9.3" r="1.7" fill="currentColor"/></svg>';
 
-function muteState() {
-  const track = currentTrack();
+function muteState(track = currentTrack()) {
   if (!track.mute) track.mute = { muted: new Set(), solo: null };
   return track.mute;
 }
 
-function isAudible(chan) {
-  const m = muteState();
+function isAudible(chan, track = currentTrack()) {
+  const m = muteState(track);
   return m.solo != null ? m.solo === chan : !m.muted.has(chan);
 }
 
@@ -834,9 +836,10 @@ function seqTabs(track) {
 }
 
 function playButton(editable) {
-  return el("button", { class: "primary small seq-play" + (seqPlayer.playing ? " playing" : ""), disabled: !editable, onclick: () => seqPlayer.toggle(),
+  const single = seqPlayer.playing && !seqPlayer.project;
+  return el("button", { class: "primary small seq-play" + (single ? " playing" : ""), disabled: !editable, onclick: () => seqPlayer.toggle(false),
     title: (fxEngine.enabled ? `Plays the sequence with the project's delay and reverb (FX button, top bar).\n\n${FX_APPROX_NOTE}` : "Plays the sequence dry; FX is off in the top bar") + "\n\nSpace plays and stops." },
-  seqPlayer.playing ? "■ Stop" : "▶ Play");
+  single ? "■ Stop" : "▶ Play");
 }
 
 function tempoInput() {
@@ -856,6 +859,7 @@ function renderTransport() {
   fill(wrap,
     el("div", { class: "seq-transport-row" },
       playButton(true),
+      projectPlayButton(),
       tempoInput(),
       metroButton(),
       seqTabs(track),
@@ -909,7 +913,7 @@ function seqSettings(seq, editable) {
   snapBox.addEventListener("change", change((t) => { t.snap = snapBox.checked; }));
   const nameIn = el("input", { type: "text", value: s.name, maxlength: 16, disabled: !editable, class: "seq-name" });
   nameIn.addEventListener("change", change((t) => { t.name = nameIn.value.trim() || `Seq ${t.slot + 1}`; }));
-  const playBtn = playButton(editable);
+  const playBtn = [playButton(editable), projectPlayButton()];
   const timing = seq ? loopTiming(seq) : null;
   let warn = null;
   if (timing && timing.waitQuarters > 1e-9) {
@@ -1337,10 +1341,12 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key !== " " || ev.repeat || document.querySelector("dialog[open]")) return;
   if (["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName)) return;
   if (!document.getElementById("view-projects").classList.contains("active") || !["seq", "pads"].includes(proj.tab) || !proj.data) return;
-  if (!seqEditable(currentTrack())) return;
+  if (!ev.shiftKey && !seqEditable(currentTrack())) return;
   ev.preventDefault();
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
-  seqPlayer.toggle();
+  // Space plays the track shown, Shift+Space the whole project; either stops what plays
+  if (seqPlayer.playing) { seqPlayer.stop(); renderSequencer(); return; }
+  seqPlayer.toggle(ev.shiftKey);
 });
 
 // A new note on a row: a pad (chan) on one-shot tracks, a pitch on pitched tracks
@@ -1698,15 +1704,47 @@ async function saveProject() {
 
 // ---------- playback ----------
 
+// Sequence slot a track plays: the slot last opened here, else the one selected on the device, else the
+// first with notes
+function playSlot(track) {
+  if (track.playSlot != null) return track.playSlot;
+  const device = track.sequences.find((s) => s.slot === track.selected_seq && s.events.length);
+  const first = device || track.sequences.find((s) => s.events.length) || track.sequences[0];
+  return first ? first.slot : 0;
+}
+
+function seqOfTrack(track) {
+  const slot = track === currentTrack() ? proj.slot : playSlot(track);
+  return track.sequences.find((s) => s.slot === slot) || null;
+}
+
+// Button that plays the sequences of all tracks together
+function projectPlayButton() {
+  const playing = seqPlayer.playing && seqPlayer.project;
+  const tracks = proj.data ? proj.data.tracks.filter(seqEditable) : [];
+  const skipped = proj.data ? proj.data.tracks.filter((t) => !seqEditable(t)) : [];
+  const list = tracks.map((t) => {
+    const seq = seqOfTrack(t);
+    return `Track ${t.position + 1}: ${seq ? seq.name || `Seq ${seq.slot + 1}` : "empty slot"}`;
+  }).join("\n");
+  return el("button", {
+    class: "small seq-play-project" + (playing ? " playing" : ""), disabled: !tracks.length,
+    onclick: () => seqPlayer.toggle(true),
+    title: `Plays the sequences of all tracks together, each in its own length and quant. Each track plays the sequence last opened here, else the one selected on the device.\n\n${list}`
+      + (skipped.length ? `\n\nNot played yet: ${skipped.map((t) => `track ${t.position + 1} (${TRACK_LABELS[t.type] || t.type})`).join(", ")}.` : "")
+      + "\n\nShift+Space plays and stops.",
+  }, playing ? "■ Stop project" : "▶ Project");
+}
+
 const seqPlayer = {
   playing: false,
   timer: 0,
   raf: 0,
   buffers: new Map(),
-  loopStart: 0,
-  until: 0,
-  loopPushed: false,
-  loops: [], // started loops for the playhead: { start, steps, stepDur }
+  // One lane per playing track: { track, loopStart, until, loopPushed, loops }; loops are the started
+  // passes for the playhead: { start, steps, stepDur }
+  lanes: [],
+  project: false,
   voices: [],
 
   async buffer(pad) {
@@ -1762,24 +1800,23 @@ const seqPlayer = {
     }, delay);
   },
 
-  voice(pad, buffer, velocity, when) {
-    this.flash(pad.slot, when);
+  voice(pad, buffer, velocity, when, track = currentTrack()) {
+    if (track === currentTrack()) this.flash(pad.slot, when);
     const ctx = audioOut.context();
     const p = pad.params || {};
     const node = ctx.createBufferSource();
     node.buffer = buffer;
     node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
     // The pad as edited in the Pads tab right now, so an edit is heard on a note that already sounds
-    const track = currentTrack();
     const live = () => (track && track.padState && track.padState[pad.slot] ? track.padState[pad.slot].params : null);
     const fx = fxEngine.connectVoice(ctx, node, p, velocity / 127, projectFxContext(track), when, live);
     // A pad in a choke group cuts the other pads of its group
     const group = p.chokegrp || 0;
     if (group) {
-      for (const v of this.voices) if (v.group === group && v.slot !== pad.slot) { try { v.node.stop(when); } catch (_) { /* ended */ } }
+      for (const v of this.voices) if (v.track === track && v.group === group && v.slot !== pad.slot) { try { v.node.stop(when); } catch (_) { /* ended */ } }
     }
     node.start(when);
-    const entry = { node, group, slot: pad.slot };
+    const entry = { node, group, slot: pad.slot, track };
     this.voices.push(entry);
     node.onended = () => { fx.dispose(); this.voices = this.voices.filter((v) => v !== entry); };
   },
@@ -1794,7 +1831,7 @@ const seqPlayer = {
     const buffer = shredderPlayer.cached(ctx, pad.source);
     if (!buffer) { shredderPlayer.buffer(ctx, pad.source).catch(() => {}); return; }
     const at = Math.max(when, ctx.currentTime);
-    this.flash(pitch, at);
+    if (track === currentTrack()) this.flash(pitch, at);
     shredderPlayer.startVoice(pad, buffer, index, at, { velocity: velocity / 127, fxInfo: projectFxContext(track), gate });
   },
 
@@ -1805,19 +1842,29 @@ const seqPlayer = {
 
   stepSeconds(seq) { return (60 / proj.tempo) * STEP_QUARTERS[seq.steplen]; },
 
-  async toggle() {
-    if (this.playing) { this.stop(); renderSequencer(); return; }
-    const track = currentTrack();
-    if (!seqEditable(track)) return;
+  // project: all tracks with sequences together, otherwise the track shown
+  async toggle(project = false) {
+    if (this.playing) {
+      const wasProject = this.project;
+      this.stop();
+      renderSequencer();
+      if (wasProject === project) return;
+    }
+    const tracks = project ? proj.data.tracks.filter(seqEditable) : [currentTrack()].filter(seqEditable);
+    if (!tracks.length) return;
     stopAll();
     try {
-      if (isPiano(track)) {
-        const shredder = shredderOfTrack(track);
-        if (shredder && shredder.source) await shredderPlayer.buffer(audioOut.context(), shredder.source);
-      } else {
-        await Promise.all(trackPads(track).filter((p) => p.source).map((p) => this.buffer(p)));
-      }
+      const ctx = audioOut.context();
+      await Promise.all(tracks.map((track) => {
+        if (isPiano(track)) {
+          const shredder = shredderOfTrack(track);
+          return shredder && shredder.source ? shredderPlayer.buffer(ctx, shredder.source) : null;
+        }
+        return Promise.all(trackPads(track).filter((p) => p.source).map((p) => this.buffer(p)));
+      }));
     } catch (err) { toast(err.message, true); return; }
+    this.project = project;
+    this.lanes = tracks.map((track) => ({ track, loops: [] }));
     this.playing = true;
     this.restart();
     this.timer = setInterval(() => this.schedule(), 25);
@@ -1826,68 +1873,78 @@ const seqPlayer = {
     renderSequencer();
   },
 
+  // All lanes start together
   restart() {
     const start = audioOut.context().currentTime + 0.08;
-    this.loopStart = start; // start of the loop being scheduled
-    this.until = start; // everything before this time is scheduled
-    this.loops = [];
-    this.loopPushed = false;
+    for (const lane of this.lanes) Object.assign(lane, { loopStart: start, until: start, loops: [], loopPushed: false });
   },
+
+  // The lane of the track shown, for the playhead and the metronome
+  shownLane() { return this.lanes.find((l) => l.track === currentTrack()) || null; },
 
   // Schedules only the next fraction of a second from the current notes, so an edit ahead of the
   // playhead is heard in the same pass
   schedule() {
-    const seq = currentSeq();
-    const track = currentTrack();
-    if (!this.playing || !track) return;
+    if (!this.playing) return;
     const ctx = audioOut.context();
     const horizon = ctx.currentTime + 0.12;
-    const stepDur = this.stepSeconds(seq || { steplen: 10 });
-    const steps = seq ? gridSteps(seq) : 16;
-    const loopDur = seq ? (60 / proj.tempo) * loopTiming(seq).loopQuarters : steps * stepDur;
-    const swingDelay = (proj.swing / 50 - 1) * stepDur;
+    const clicks = this.shownLane() || this.lanes[0];
+    for (const lane of this.lanes) this.scheduleLane(lane, ctx, horizon, lane === clicks);
+  },
+
+  // A lane takes the sequence slot of its track at the start of each pass
+  scheduleLane(lane, ctx, horizon, metronome) {
+    const track = lane.track;
     const piano = isPiano(track);
     const pads = new Map(trackPads(track).filter((p) => p.source).map((p) => [p.slot, p]));
-    const events = (seq ? seq.events : []).filter((e) => e.step < steps);
-    while (this.until < horizon) {
-      if (!this.loopPushed) {
-        this.loops.push({ start: this.loopStart, steps, stepDur });
-        if (this.loops.length > 4) this.loops.shift();
-        this.loopPushed = true;
+    let steps = 16;
+    let stepDur = this.stepSeconds({ steplen: 10 });
+    while (lane.until < horizon) {
+      if (!lane.loopPushed) lane.slot = track === currentTrack() ? proj.slot : playSlot(track);
+      const seq = track.sequences.find((x) => x.slot === lane.slot) || null;
+      stepDur = this.stepSeconds(seq || { steplen: 10 });
+      steps = seq ? gridSteps(seq) : 16;
+      const loopDur = seq ? (60 / proj.tempo) * loopTiming(seq).loopQuarters : steps * stepDur;
+      const swingDelay = (proj.swing / 50 - 1) * stepDur;
+      const events = (seq ? seq.events : []).filter((e) => e.step < steps);
+      if (!lane.loopPushed) {
+        lane.loops.push({ start: lane.loopStart, steps, stepDur });
+        if (lane.loops.length > 4) lane.loops.shift();
+        lane.loopPushed = true;
       }
-      const loopEnd = this.loopStart + loopDur;
-      if (loopEnd > this.until) {
+      const loopEnd = lane.loopStart + loopDur;
+      if (loopEnd > lane.until) {
         const windowEnd = Math.min(horizon, loopEnd);
         for (const e of events) {
-          const t = this.loopStart + (e.strtks / TICKS) * stepDur + (e.step % 2 ? swingDelay : 0);
-          if (t < this.until || t >= windowEnd) continue;
+          const t = lane.loopStart + (e.strtks / TICKS) * stepDur + (e.step % 2 ? swingDelay : 0);
+          if (t < lane.until || t >= windowEnd) continue;
           if (piano) {
-            if (!isAudible(e.pitch) || Math.random() * 100 >= e.prob) continue;
+            if (!isAudible(e.pitch, track) || Math.random() * 100 >= e.prob) continue;
             this.note(track, e.pitch, e.velocity ?? 100, t, ((e.lencount > 0 ? e.lencount * TICKS : e.lentks) / TICKS) * stepDur);
             continue;
           }
           const pad = pads.get(e.chan);
-          if (!pad || !isAudible(e.chan) || Math.random() * 100 >= e.prob) continue;
+          if (!pad || !isAudible(e.chan, track) || Math.random() * 100 >= e.prob) continue;
           const buffer = this.buffers.get(`${pad.source}|${pad.start}|${pad.length}|${pad.params.reverse ? 1 : 0}`);
-          if (buffer) this.voice(pad, buffer, e.velocity ?? 100, Math.max(t, ctx.currentTime));
+          if (buffer) this.voice(pad, buffer, e.velocity ?? 100, Math.max(t, ctx.currentTime), track);
           else this.buffer(pad).catch(() => {}); // a pad changed while playing is loaded for the next pass
         }
-        if (seqPrefs().metronome) {
+        if (metronome && seqPrefs().metronome) {
           const beat = 60 / proj.tempo;
-          for (let k = Math.ceil((this.until - this.loopStart) / beat - 1e-9); this.loopStart + k * beat < windowEnd; k++) {
+          for (let k = Math.ceil((lane.until - lane.loopStart) / beat - 1e-9); lane.loopStart + k * beat < windowEnd; k++) {
             if (k < 0) continue;
-            this.click(this.loopStart + k * beat, k % 4 === 0);
+            this.click(lane.loopStart + k * beat, k % 4 === 0);
           }
         }
-        this.until = windowEnd;
+        lane.until = windowEnd;
       }
-      if (this.until >= loopEnd) {
-        this.loopStart = loopEnd;
-        this.loopPushed = false;
+      if (lane.until >= loopEnd) {
+        lane.loopStart = loopEnd;
+        lane.loopPushed = false;
       }
     }
-    // The current loop follows changes of step length and step count for the playhead
-    const current = this.loops[this.loops.length - 1];
+    // The current pass follows changes of step length and step count for the playhead
+    const current = lane.loops[lane.loops.length - 1];
     if (current) Object.assign(current, { steps, stepDur });
   },
 
@@ -1895,7 +1952,8 @@ const seqPlayer = {
     const head = document.getElementById("seq-playhead");
     if (!head) return;
     const now = audioOut.context().currentTime;
-    const loop = [...this.loops].reverse().find((l) => l.start <= now);
+    const lane = this.shownLane();
+    const loop = lane ? [...lane.loops].reverse().find((l) => l.start <= now) : null;
     if (!loop) { head.hidden = true; return; }
     const step = Math.floor((now - loop.start) / loop.stepDur);
     // While the sequence waits for the quant boundary there is no step to show
@@ -1906,6 +1964,8 @@ const seqPlayer = {
 
   stop() {
     this.playing = false;
+    this.project = false;
+    this.lanes = [];
     clearInterval(this.timer);
     cancelAnimationFrame(this.raf);
     for (const v of this.voices) { try { v.node.stop(); } catch (_) { /* ended */ } }

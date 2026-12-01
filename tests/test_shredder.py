@@ -204,6 +204,7 @@ def test_project_shredder_track(card: Path, tmp_path: Path) -> None:
     (track,) = data["tracks"]
     assert track["pads"][0]["slices"] == [0, 2205]
     assert track["pads"][0]["params"]["gransgrainsize"] == 500
+    assert track["selected_seq"] == 0
 
     app = create_app(card, [], tmp_path / "copies", inbox_dir=tmp_path / "inbox")
     with TestClient(app) as client:

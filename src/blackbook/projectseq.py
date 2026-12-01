@@ -221,6 +221,8 @@ def read_project(text: str) -> dict:
                 "type": track.type,
                 "name": track.attrs.get("cellname", ""),
                 "midiinchan": _int(track.attrs, "midiinchan"),
+                # Sequence slot selected on the device
+                "selected_seq": _int(track.attrs, "selseqpos"),
                 "midioutchan": _int(track.attrs, "midioutchan"),
                 "mix": {key: _int(track.attrs, key) for key in MIX_KEYS},
                 "sequences": sequences,

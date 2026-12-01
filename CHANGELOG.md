@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
+- Projects: ▶ Project (also Shift+Space) plays the sequences of all one-shot and Shredder tracks together, each in its own length and quant. Each track plays the sequence last opened here or the one selected on the device; another sequence takes over at the end of the pass, and the project keeps playing while you switch tracks.
 - Projects: piano roll for Shredder tracks. One row per note (C2 plays slice 1), the note name on a white or black key and the slice name after it, paint, erase, drag in time and pitch, velocity, probability, offset, Euclid, humanize and row tools as in the step grid; the inspector has a Note field. Play runs each slice through the grain engine with Launch (Gate ends with the note) and Poly. The Shredder tab has the sequence transport above the slice grid. Notes are written with `pitch` and without `chan`, as the device writes them.
 - Sequencer: drag the right edge of a note to change its length.
 - Live changes while listening: every change in the pad or Shredder editor is heard at once on the pad preview, loop groups, running sequences and Shredder slices, including Speed and the slice positions; a changed start, length, reverse or loop starts the pad preview again.
