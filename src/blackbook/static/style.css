@@ -826,3 +826,13 @@ input[type="number"]:focus { cursor: text; }
 .seq-grid.piano .seq-pad-name { margin-left: 8px; }
 .seq-grid.piano .seq-cell.black { filter: brightness(0.82); }
 .seq-ev::after { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; }
+
+/* Loop bank of a loop track: 16 loops in two rows of eight, as on the device; on loops in the track color */
+.loop-bank { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; margin: 10px 0; max-width: 980px; }
+.loop-cell { aspect-ratio: 1.15; padding: 4px; font-size: 12px; line-height: 1.2; word-break: break-all; overflow: hidden; display: flex; align-items: center; justify-content: center; text-align: center;
+  background: var(--panel); color: var(--track, var(--accent)); border: 1px solid color-mix(in srgb, var(--track, var(--accent)) 55%, var(--line)); border-radius: 4px; }
+.loop-cell.empty { border-style: dashed; border-color: var(--line); background: none; }
+.loop-cell.on { background: var(--track, var(--accent)); color: var(--track-ink, var(--accent-ink)); }
+.loop-cell.arming { outline: 2px dashed var(--track, var(--accent)); outline-offset: -4px; animation: loop-wait 0.8s steps(2) infinite; }
+.loop-cell.stopping { background: color-mix(in srgb, var(--track, var(--accent)) 45%, var(--panel)); color: var(--text); outline: 2px dashed var(--track, var(--accent)); outline-offset: -4px; }
+@keyframes loop-wait { 50% { background: color-mix(in srgb, var(--track, var(--accent)) 30%, var(--panel)); } }

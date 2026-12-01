@@ -835,27 +835,94 @@ function seqTabs(track) {
   }));
 }
 
-// The slots of a loop track are its eight loop groups, as on the Launch screen of the device
+// ---------- loop bank: the loops of a loop track that play, as on the Loop Bank screen of the device ----------
+
+// Quant Size of a loop pad in quarter notes: 8 bars to 1/16; None starts at once
+const LOOP_QUANT_QUARTERS = [32, 16, 8, 4, 2, 1, 0.5, 0.25, 0];
+
+// Loops switched on for a loop track; several play at once. Not saved, the device keeps it as a performance.
+// It starts with the loop group selected on the device.
+function loopBank(track) {
+  if (!track.loopBank) {
+    const group = trackLoopGroups(track)[playSlot(track)];
+    track.loopBank = new Set(trackPads(track).filter((p) => p.source && group && (group.mask >> p.slot) & 1).map((p) => p.slot));
+  }
+  return track.loopBank;
+}
+
+function setLoopBank(track, slots) {
+  track.loopBank = new Set(slots);
+  renderSequencer();
+}
+
+function toggleLoop(track, slot) {
+  const bank = loopBank(track);
+  if (bank.has(slot)) bank.delete(slot); else bank.add(slot);
+  renderSequencer();
+}
+
+// Loop groups as quick choices: a group switches on exactly its loops, as launching it on the Launch screen
 function groupTabs(track) {
-  return el("div", { class: "seq-tabs" }, trackLoopGroups(track).map((group, index) => {
-    const count = Array.from({ length: 16 }, (_, s) => ((group && group.mask) >> s) & 1).reduce((a, b) => a + b, 0);
+  const bank = loopBank(track);
+  return el("div", { class: "seq-tabs" }, el("span", { class: "muted hint-small" }, "Loop groups"), trackLoopGroups(track).map((group, index) => {
+    const slots = Array.from({ length: 16 }, (_, s) => s).filter((s) => ((group && group.mask) >> s) & 1);
+    const same = slots.length && slots.length === bank.size && slots.every((s) => bank.has(s));
     return el("button", {
-      class: "small" + (index === proj.slot ? " active" : "") + (count ? "" : " empty"),
-      title: count ? `Loop group ${index + 1}${group.name ? ": " + group.name : ""}, ${count} loop${count === 1 ? "" : "s"}` : "Empty loop group, add loops in the Loops tab",
-      onclick: () => selectSlot(index),
+      class: "small" + (same ? " active" : "") + (slots.length ? "" : " empty"),
+      disabled: !slots.length,
+      title: slots.length ? `Switch on the loops of group ${index + 1}${group.name ? " (" + group.name + ")" : ""}: pads ${slots.map(padNumber).join(", ")}; all other loops switch off` : "Empty loop group",
+      onclick: () => setLoopBank(track, slots.filter((s) => trackPads(track).some((p) => p.slot === s && p.source))),
     }, (group && group.name) || `Group ${index + 1}`);
   }));
 }
 
-// What the selected loop group plays
-function loopGroupSummary(track) {
-  const pads = seqPlayer.groupPads(track, proj.slot);
+function loopLabel(pad) {
+  return (pad.filename || "").split("\\").pop().replace(/\.wav$/i, "").replace(/_?\d+(\.\d+)?\s*bpm.*$/i, "");
+}
+
+// The 16 loops in two rows of eight, pad 1 top left. Click switches a loop on or off; while the project
+// plays it starts or stops at the next boundary of its Quant Size.
+function loopBankGrid(track) {
+  const bank = loopBank(track);
+  const lane = seqPlayer.lanes.find((l) => l.track === track);
+  const running = lane && lane.running ? lane.running : new Map();
+  const pads = new Map(trackPads(track).map((p) => [p.slot, p]));
+  return el("div", { class: "loop-bank", id: "loop-bank" }, Array.from({ length: 16 }, (_, slot) => {
+    const pad = pads.get(slot);
+    if (!pad || !pad.source) return el("div", { class: "loop-cell empty", title: pad ? `Pad ${padNumber(slot)}: file missing` : `Pad ${padNumber(slot)}: no loop` });
+    const on = bank.has(slot);
+    const entry = running.get(slot);
+    // Sounding: started and not yet at its stop; until then it waits for its quant boundary
+    const now = audioOut.ctx ? audioOut.ctx.currentTime : 0;
+    const playing = !!entry && entry.start <= now + 0.01 && (entry.stopAt == null || entry.stopAt > now);
+    const state = !seqPlayer.playing ? (on ? " on" : "") : playing && on ? " on" : on ? " arming" : playing ? " stopping" : "";
+    return el("button", {
+      class: "loop-cell" + state,
+      "data-slot": slot,
+      title: `Pad ${padNumber(slot)}: ${pad.filename}\n${on ? "On: click to switch it off" : "Off: click to switch it on"}. While playing it starts and stops at the next ${["8 bars", "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16", "step"][pad.params.quantsize ?? 3]}.`,
+      onclick: () => toggleLoop(track, slot),
+    }, loopLabel(pad));
+  }));
+}
+
+function loopBankBody(track) {
   return el("div", {},
-    pads.length
-      ? el("ul", { class: "msgs" }, pads.map((pad) => el("li", {}, `Pad ${padNumber(pad.slot)}: ${(pad.filename || "").split("\\").pop()}`
-        + (pad.params.beatcount > 0 ? `, ${pad.params.beatcount} beats` : ", Beat # Auto"))))
-      : el("p", { class: "muted" }, "This loop group has no loops. Add loops to it in the Loops tab."),
-    el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, "Loop tracks have no note sequences: on the Launch screen of the device their slots hold the loop groups. Pick the group here; ▶ Play plays it, ▶ Project plays it with the sequences of the other tracks. The loops start together and repeat, each stretched to the project tempo without a change of pitch (Beat #; with Auto the length the device measured or the nearest power of two). Another group takes over at the next quant boundary of the group."));
+    loopBankGrid(track),
+    el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, "The Loop Bank of the device: click loops to switch them on, several play at once. While ▶ Play or ▶ Project runs, a loop starts or stops at the next boundary of its Quant Size (an outline shows it waiting). A loop group above switches on exactly its loops. Every loop is stretched to the project tempo without a change of pitch; Launch Trigger plays it once. Which loops are on is not saved, as on the device."));
+}
+
+// Shows which loops play and which wait, without redrawing the tab; only when something changed
+function markLoopBank() {
+  const track = currentTrack();
+  if (!track || track.type !== "looptrack") return;
+  const grid = document.getElementById("loop-bank");
+  if (grid) {
+    const fresh = loopBankGrid(track);
+    if (fresh.innerHTML !== grid.innerHTML) grid.replaceWith(fresh);
+  }
+  const lane = seqPlayer.lanes.find((l) => l.track === track);
+  const pads = proj.padsOpen ? document.getElementById("pads") : null;
+  if (pads) [...pads.children].forEach((node, slot) => node.classList.toggle("on", !!(lane && lane.running && lane.running.has(slot))));
 }
 
 function playButton(editable) {
@@ -901,10 +968,10 @@ function renderSequencer() {
     wrap.style.setProperty("--track", TRACK_COLORS[track.position] || "var(--accent)");
     wrap.style.setProperty("--track-ink", TRACK_INK[track.position] || "var(--accent-ink)");
     fill(wrap,
-      el("div", { class: "label" }, `Loop groups of track ${track.position + 1}${track.name ? ": " + track.name : ""}`),
-      groupTabs(track),
+      el("div", { class: "label" }, `Loop bank of track ${track.position + 1}${track.name ? ": " + track.name : ""}`),
       el("div", { class: "seq-settings" }, playButton(true), projectPlayButton(), tempoInput(), metroButton()),
-      loopGroupSummary(track));
+      groupTabs(track),
+      loopBankBody(track));
     return;
   }
   const editable = seqEditable(track);
@@ -1761,9 +1828,6 @@ function playSlot(track) {
   return first ? first.slot : 0;
 }
 
-// Slot a lane plays right now: the one shown for the current track
-function playSlotNow(track) { return track === currentTrack() ? proj.slot : playSlot(track); }
-
 function seqOfTrack(track) {
   const slot = track === currentTrack() ? proj.slot : playSlot(track);
   return track.sequences.find((s) => s.slot === slot) || null;
@@ -1776,9 +1840,8 @@ function projectPlayButton() {
   const skipped = proj.data ? proj.data.tracks.filter((t) => !seqPlayable(t)) : [];
   const list = tracks.map((t) => {
     if (t.type === "looptrack") {
-      const slot = t === currentTrack() ? proj.slot : playSlot(t);
-      const group = trackLoopGroups(t)[slot];
-      return `Track ${t.position + 1}: loop group ${slot + 1}${group && group.name ? ` (${group.name})` : ""}`;
+      const on = [...loopBank(t)].sort((a, b) => a - b).map(padNumber);
+      return `Track ${t.position + 1}: ${on.length ? `loops on pads ${on.join(", ")}` : "no loop switched on"}`;
     }
     const seq = seqOfTrack(t);
     return `Track ${t.position + 1}: ${seq ? seq.name || `Seq ${seq.slot + 1}` : "empty slot"}`;
@@ -1786,7 +1849,7 @@ function projectPlayButton() {
   return el("button", {
     class: "small seq-play-project" + (playing ? " playing" : ""), disabled: !tracks.length,
     onclick: () => seqPlayer.toggle(true),
-    title: `Plays the sequences of all tracks together, each in its own length and quant; loop tracks play a loop group, stretched to the project tempo. Each track plays the sequence or loop group last opened here, else the one selected on the device.\n\n${list}`
+    title: `Plays the sequences of all tracks together, each in its own length and quant; loop tracks play the loops switched on in their loop bank, stretched to the project tempo. Each track plays the sequence last opened here, else the one selected on the device.\n\n${list}`
       + (skipped.length ? `\n\nNot played yet: ${skipped.map((t) => `track ${t.position + 1} (${TRACK_LABELS[t.type] || t.type})`).join(", ")}.` : "")
       + "\n\nShift+Space plays and stops.",
   }, playing ? "■ Stop project" : "▶ Project");
@@ -1916,7 +1979,7 @@ const seqPlayer = {
           const shredder = shredderOfTrack(track);
           return shredder && shredder.source ? shredderPlayer.buffer(ctx, shredder.source) : null;
         }
-        if (track.type === "looptrack") return Promise.all(this.groupPads(track, playSlotNow(track)).map((p) => loopAudio(p, proj.tempo)));
+        if (track.type === "looptrack") return Promise.all(trackPads(track).filter((p) => p.source && loopBank(track).has(p.slot)).map((p) => loopAudio(p, proj.tempo)));
         return Promise.all(trackPads(track).filter((p) => p.source).map((p) => this.buffer(p)));
       }));
     } catch (err) { toast(err.message, true); return; }
@@ -1934,8 +1997,8 @@ const seqPlayer = {
   restart() {
     const start = audioOut.context().currentTime + 0.08;
     for (const lane of this.lanes) {
-      if (lane.current) for (const node of lane.current.nodes) { try { node.stop(); } catch (_) { /* ended */ } }
-      Object.assign(lane, { loopStart: start, until: start, loops: [], loopPushed: false, current: null, pending: null });
+      if (lane.running) for (const entry of lane.running.values()) { try { entry.node.stop(); } catch (_) { /* ended */ } }
+      Object.assign(lane, { loopStart: start, until: start, loops: [], loopPushed: false, running: null, preparing: null, started: false });
     }
   },
 
@@ -2009,65 +2072,96 @@ const seqPlayer = {
     if (current) Object.assign(current, { steps, stepDur });
   },
 
-  // Loop pads of a group with a sample, in pad order
-  groupPads(track, index) {
-    const group = trackLoopGroups(track)[index];
-    if (!group) return [];
-    return trackPads(track).filter((p) => p.source && (group.mask >> p.slot) & 1);
-  },
-
-  // A loop track plays one loop group. Its loops start together and each repeats over its own length at the
-  // project tempo. Another group, or a new tempo, takes over at the next quant boundary of the group.
+  // A loop track plays the loops switched on in its loop bank. At the start of playback they start together;
+  // later a loop switched on or off, or a new tempo, takes effect at the next boundary of the pad's Quant Size.
   scheduleLoopLane(lane, ctx, horizon, metronome) {
     const track = lane.track;
-    const index = playSlotNow(track);
     const tempo = proj.tempo;
-    const want = `${index}|${tempo}`;
-    if ((!lane.current || lane.current.key !== want) && (!lane.pending || lane.pending.key !== want)) {
-      const pads = this.groupPads(track, index);
-      const pending = { key: want, index, pads, audios: null };
-      lane.pending = pending;
-      Promise.all(pads.map((p) => loopAudio(p, tempo)))
-        .then((audios) => { pending.audios = audios; })
-        .catch((err) => { if (lane.pending === pending) lane.pending = null; toast(err.message, true); });
-    }
-    if (lane.pending && lane.pending.audios) {
-      const group = trackLoopGroups(track)[lane.pending.index] || { quant: 1 };
-      const quant = (QUANT_QUARTERS[group.quant] ?? 4) * (60 / tempo);
+    if (!lane.running) { lane.running = new Map(); lane.preparing = new Map(); }
+    const pads = new Map(trackPads(track).filter((p) => p.source).map((p) => [p.slot, p]));
+    const bank = loopBank(track);
+    const boundary = (pad) => {
+      const quarters = LOOP_QUANT_QUARTERS[(pad.params || {}).quantsize ?? 3] ?? 4;
       const soonest = ctx.currentTime + 0.05;
-      const at = lane.current ? lane.loopStart + Math.ceil((soonest - lane.loopStart) / quant) * quant : Math.max(lane.loopStart, soonest);
-      if (lane.current) for (const node of lane.current.nodes) { try { node.stop(at); } catch (_) { /* ended */ } }
-      lane.current = { key: lane.pending.key, nodes: this.startLoops(track, lane.pending.pads, lane.pending.audios, at) };
-      lane.pending = null;
+      if (!lane.started) return Math.max(lane.loopStart, soonest);
+      if (!quarters) return soonest;
+      const span = (quarters * 60) / tempo;
+      return lane.loopStart + Math.ceil((soonest - lane.loopStart) / span - 1e-9) * span;
+    };
+    let changed = false;
+    // Stop loops switched off
+    for (const [slot, entry] of lane.running) {
+      const pad = pads.get(slot);
+      if (bank.has(slot) && pad) continue;
+      if (entry.stopAt == null) {
+        entry.stopAt = pad ? boundary(pad) : ctx.currentTime;
+        try { entry.node.stop(entry.stopAt); } catch (_) { /* ended */ }
+      }
+      if (ctx.currentTime >= entry.stopAt) { lane.running.delete(slot); changed = true; }
     }
+    // Start loops switched on, and loops whose stretch changed with the tempo or their settings
+    for (const slot of bank) {
+      const pad = pads.get(slot);
+      if (!pad) continue;
+      const key = `${tempo}|${pad.params.beatcount ?? 0}|${pad.params.pitch ?? 0}|${pad.params.synctype}|${pad.params.quantsize}|${pad.source}`;
+      const entry = lane.running.get(slot);
+      if (entry && entry.key === key && entry.stopAt == null) continue;
+      const job = lane.preparing.get(slot);
+      if (!job || job.key !== key) {
+        const fresh = { key, audio: null };
+        lane.preparing.set(slot, fresh);
+        loopAudio(pad, tempo).then((audio) => { fresh.audio = audio; }).catch((err) => { lane.preparing.delete(slot); toast(err.message, true); });
+        continue;
+      }
+      if (!job.audio) continue;
+      lane.preparing.delete(slot);
+      const at = boundary(pad);
+      if (entry && entry.stopAt == null) { try { entry.node.stop(at); } catch (_) { /* ended */ } }
+      lane.running.set(slot, { key, node: this.startLoop(track, lane, pad, job.audio, at), start: at });
+      changed = true;
+    }
+    lane.started = true;
     if (metronome && seqPrefs().metronome) {
       const beat = 60 / tempo;
-      const end = horizon;
-      for (let k = Math.ceil((lane.until - lane.loopStart) / beat - 1e-9); lane.loopStart + k * beat < end; k++) {
+      for (let k = Math.ceil((lane.until - lane.loopStart) / beat - 1e-9); lane.loopStart + k * beat < horizon; k++) {
         if (k >= 0) this.click(lane.loopStart + k * beat, k % 4 === 0);
       }
     }
     lane.until = Math.max(lane.until, horizon);
+    // The bank shows a loop as waiting until its boundary, then as playing
+    const moments = [...lane.running.values()].flatMap((e) => [e.start, e.stopAt]).filter((t) => t != null && t > ctx.currentTime);
+    if (changed) markLoopBank();
+    for (const t of moments) {
+      const key = Math.round(t * 1000);
+      if (lane.marks && lane.marks.has(key)) continue;
+      (lane.marks || (lane.marks = new Set())).add(key);
+      setTimeout(markLoopBank, (t - ctx.currentTime) * 1000 + 10);
+    }
   },
 
-  startLoops(track, pads, audios, at) {
+  startLoop(track, lane, pad, audio, at) {
     const ctx = audioOut.context();
-    return pads.map((pad, i) => {
-      const audio = audios[i];
-      const p = pad.params || {};
-      const buffer = ctx.createBuffer(audio.channels.length, audio.channels[0].length, audio.rate);
-      audio.channels.forEach((data, c) => buffer.copyToChannel(data, c));
-      const node = ctx.createBufferSource();
-      node.buffer = buffer;
-      // Launch Trigger plays a loop once, even with Loop on
-      node.loop = (p.loopmode ?? 1) === 1 && (p.samtrigtype ?? 2) !== 0;
-      node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
-      const live = () => (track.padState && track.padState[pad.slot] ? track.padState[pad.slot].params : null);
-      const fx = fxEngine.connectVoice(ctx, node, p, 1, projectFxContext(track), at, live);
-      node.onended = () => fx.dispose();
-      node.start(at);
-      return node;
-    });
+    const p = pad.params || {};
+    const buffer = ctx.createBuffer(audio.channels.length, audio.channels[0].length, audio.rate);
+    audio.channels.forEach((data, c) => buffer.copyToChannel(data, c));
+    const node = ctx.createBufferSource();
+    node.buffer = buffer;
+    // Launch Trigger plays a loop once, even with Loop on; it then switches off
+    node.loop = (p.loopmode ?? 1) === 1 && (p.samtrigtype ?? 2) !== 0;
+    node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
+    const live = () => (track.padState && track.padState[pad.slot] ? track.padState[pad.slot].params : null);
+    const fx = fxEngine.connectVoice(ctx, node, p, 1, projectFxContext(track), at, live);
+    node.onended = () => {
+      fx.dispose();
+      const entry = lane.running && lane.running.get(pad.slot);
+      if (entry && entry.node === node) {
+        lane.running.delete(pad.slot);
+        if (!node.loop && this.playing) loopBank(track).delete(pad.slot);
+        markLoopBank();
+      }
+    };
+    node.start(at);
+    return node;
   },
 
   drawHead() {
@@ -2088,9 +2182,10 @@ const seqPlayer = {
     this.playing = false;
     this.project = false;
     for (const lane of this.lanes) {
-      if (lane.current) for (const node of lane.current.nodes) { try { node.stop(); } catch (_) { /* ended */ } }
+      if (lane.running) for (const entry of lane.running.values()) { try { entry.node.stop(); } catch (_) { /* ended */ } }
     }
     this.lanes = [];
+    setTimeout(markLoopBank);
     clearInterval(this.timer);
     cancelAnimationFrame(this.raf);
     for (const v of this.voices) { try { v.node.stop(); } catch (_) { /* ended */ } }
