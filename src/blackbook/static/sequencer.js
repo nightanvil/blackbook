@@ -7,11 +7,30 @@ const STEP_QUARTERS = [32, 16, 8, 4, 2, 4 / 3, 1, 2 / 3, 0.5, 1 / 3, 0.25, 1 / 6
 // Length of the quant size in quarter notes, by quantsizeseq index
 const QUANT_QUARTERS = [8, 4, 2, 4 / 3, 1, 2 / 3, 0.5, 1 / 3, 0.25, 1 / 6, 0.125, 1 / 12, 0.0625];
 
+// With Snap off the device plays steps of 1/16 whatever the stored step length; Step Len cannot be set then
+const FREE_STEPLEN = 10;
+function stepLenOf(seq) { return seq.snap === false ? FREE_STEPLEN : seq.steplen; }
+
+// Snap on or off keeps every note at its time: the step length in force changes, so ticks are rescaled
+function setSnap(seq, snap) {
+  const before = STEP_QUARTERS[stepLenOf(seq)];
+  seq.snap = snap;
+  const factor = before / STEP_QUARTERS[stepLenOf(seq)];
+  if (factor === 1) return;
+  for (const e of seq.events) {
+    e.strtks = Math.round(e.strtks * factor);
+    e.lentks = Math.max(1, Math.round((e.lentks || (e.lencount || 1) * TICKS) * factor));
+    e.step = Math.max(0, Math.floor((e.strtks + TICKS / 2) / TICKS));
+    e.offset = Math.round((e.strtks - e.step * TICKS) / OFFSET_UNIT);
+    e.lencount = e.lentks % TICKS === 0 ? e.lentks / TICKS : 0;
+  }
+}
+
 // The device starts and repeats a sequence on the quant boundary: a sequence shorter than a
 // multiple of the quant size waits until the next boundary
 function loopTiming(seq) {
   const steps = gridSteps(seq);
-  const seqQuarters = steps * STEP_QUARTERS[seq.steplen];
+  const seqQuarters = steps * STEP_QUARTERS[stepLenOf(seq)];
   const quant = QUANT_QUARTERS[seq.quant] ?? seqQuarters;
   const loopQuarters = Math.ceil(seqQuarters / quant - 1e-9) * quant;
   return { steps, seqQuarters, loopQuarters, waitQuarters: loopQuarters - seqQuarters };
@@ -1019,8 +1038,8 @@ function renderSequencer() {
 function seqSettings(seq, editable) {
   const s = seq || { name: `Seq ${proj.slot + 1}`, steplen: 10, stepcount: 16, quant: 1, snap: true };
   const change = (fn) => () => { const target = currentSeq(true); fn(target); markDirty(target); renderSequencer(); };
-  const lenSel = el("select", { disabled: !editable }, proj.data.step_lengths.map((l, i) => el("option", { value: i }, l)));
-  lenSel.value = String(s.steplen);
+  const lenSel = el("select", { disabled: !editable || !s.snap, title: s.snap ? "" : "With Snap off the device plays steps of 1/16; Step Len cannot be set, as on the device" }, proj.data.step_lengths.map((l, i) => el("option", { value: i }, l)));
+  lenSel.value = String(stepLenOf(s));
   Object.assign(lenSel.dataset, { default: "10", resetKey: `seq:${proj.track}:${proj.slot}:steplen` });
   lenSel.addEventListener("change", change((t) => { t.steplen = Number(lenSel.value); }));
   const quantSel = el("select", { disabled: !editable }, proj.data.quant_sizes.map((l, i) => el("option", { value: i }, l)));
@@ -1034,7 +1053,7 @@ function seqSettings(seq, editable) {
   const openBox = el("input", { type: "checkbox", checked: open, disabled: !editable });
   openBox.addEventListener("change", change((t) => { t.stepcount = openBox.checked ? 0 : gridSteps(t); }));
   const snapBox = el("input", { type: "checkbox", checked: s.snap, disabled: !editable });
-  snapBox.addEventListener("change", change((t) => { t.snap = snapBox.checked; }));
+  snapBox.addEventListener("change", change((t) => setSnap(t, snapBox.checked)));
   const nameIn = el("input", { type: "text", value: s.name, maxlength: 16, disabled: !editable, class: "seq-name" });
   nameIn.addEventListener("change", change((t) => { t.name = nameIn.value.trim() || `Seq ${t.slot + 1}`; }));
   const playBtn = [playButton(editable), projectPlayButton()];
@@ -2204,7 +2223,7 @@ const seqPlayer = {
     try { this.voice(pad, await this.buffer(pad), velocity, 0); } catch (err) { toast(err.message, true); }
   },
 
-  stepSeconds(seq) { return (60 / proj.tempo) * STEP_QUARTERS[seq.steplen]; },
+  stepSeconds(seq) { return (60 / proj.tempo) * STEP_QUARTERS[stepLenOf(seq)]; },
 
   // project: all tracks with sequences together, otherwise the track shown
   async toggle(project = false) {

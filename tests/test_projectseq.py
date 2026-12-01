@@ -95,6 +95,32 @@ def test_edit_and_new_sequence() -> None:
         projectseq.apply_changes(text, [projectseq.TrackChange(0, sequences=[{**seq, "steplen": 16}])])
 
 
+FREE_SEQ = (
+    '<document><session version="2"><track type="samtrack"><params cellname="A" celldisppos="0"/>'
+    '<cell type="noteseq"><params cellname="Seq 1" notesteplen="14" notestepcount="16" notestepcountset="1" seqstepmode="0"'
+    ' celldisppos="0" quantsizeseq="1" uiseqknobmode="2" seqslide="0"/><sequence>'
+    '<seqevent step="0" chan="13" type="note" strtks="480" pitch="0" lencount="0" lentks="240" velocity="100"/>'
+    '<seqevent step="3" chan="13" type="note" strtks="3360" pitch="0" lencount="0" lentks="353"/>'
+    "</sequence></cell></track></session></document>"
+)
+
+
+def test_snap_off_counts_ticks_per_quarter() -> None:
+    """With Snap off the device writes ticks per quarter note and plays steps of 1/16, whatever Step Len says."""
+    seq = projectseq.read_project(FREE_SEQ)["tracks"][0]["sequences"][0]
+    assert not seq["snap"]
+    assert [(e["step"], e["strtks"], e["offset"], e["lencount"], e["lentks"]) for e in seq["events"]] == [
+        (2, 1920, 0, 1, 960),
+        (14, 13440, 0, 0, 1412),
+    ]
+    # Written back in ticks per quarter, step is the quarter, as the device writes it
+    again = projectseq.apply_changes(FREE_SEQ, [projectseq.TrackChange(0, sequences=[seq])])
+    assert projectseq.EVENT_RE.findall(again) == projectseq.EVENT_RE.findall(FREE_SEQ)
+    seq["events"].append({"step": 15, "chan": 8, "strtks": 14400, "lencount": 1, "lentks": 960, "prob": 100})
+    new = projectseq.apply_changes(FREE_SEQ, [projectseq.TrackChange(0, sequences=[seq])])
+    assert '<seqevent step="3" chan="8" type="note" strtks="3600" pitch="0" lencount="0" lentks="240"/>' in new
+
+
 def test_master_fx_and_mixer() -> None:
     text = PROJECT.lstrip("﻿")
     change = projectseq.TrackChange(0, mix={"trkgain": -3000, "trkfx1send": 250})

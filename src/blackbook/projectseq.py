@@ -31,6 +31,12 @@ STEP_LENGTHS = [
     "8 bars", "4 bars", "2 bars", "1 bar", "1/2", "1/2T", "1/4", "1/4T",
     "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T", "1/64", "1/64T",
 ]
+# Length of one step in quarter notes, by notesteplen index
+STEP_QUARTERS = [32, 16, 8, 4, 2, 4 / 3, 1, 2 / 3, 0.5, 1 / 3, 0.25, 1 / 6, 0.125, 1 / 12, 0.0625, 1 / 24]
+# With Snap off the device counts ticks per quarter note and steps of 1/16, whatever the stored step
+# length; step is the quarter the note starts in
+TICKS_PER_QUARTER = 960
+FREE_STEP_QUARTERS = 0.25
 QUANT_SIZES = ["2 bars", "1 bar", "1/2", "1/2T", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T", "1/64"]
 
 TRACK_RE = re.compile(r'<track type="(?P<type>\w+)">(?P<body>.*?)</track>', re.DOTALL)
@@ -101,11 +107,37 @@ def read_event(attrs: dict[str, str]) -> dict:
     }
 
 
+def from_free_time(event: dict) -> dict:
+    """Event of a sequence with Snap off, read in ticks per quarter, to ticks per step of 1/16."""
+    q = FREE_STEP_QUARTERS
+    start = round(event["strtks"] / q)
+    step = max(0, (start + TICKS_PER_STEP // 2) // TICKS_PER_STEP)
+    lentks = max(1, round(event["lentks"] / q))
+    event.update({
+        "step": step,
+        "strtks": start,
+        "offset": round((start - step * TICKS_PER_STEP) / OFFSET_UNIT),
+        "lentks": lentks,
+        "lencount": lentks // TICKS_PER_STEP if lentks % TICKS_PER_STEP == 0 else 0,
+    })
+    return event
+
+
+def to_free_time(event: dict) -> dict:
+    """Event in ticks per step of 1/16 to ticks per quarter for a sequence with Snap off, as the device writes it."""
+    q = FREE_STEP_QUARTERS
+    start = round(event.get("strtks", event["step"] * TICKS_PER_STEP) * q)
+    lentks = event.get("lentks", max(event.get("lencount", 1), 1) * TICKS_PER_STEP)
+    return {**event, "strtks": start, "step": start // TICKS_PER_QUARTER, "lencount": 0, "lentks": max(1, round(lentks * q))}
+
+
 def read_sequence(cell_text: str) -> dict:
     p = PARAMS_RE.search(cell_text)
     attrs = parse_attrs(p.group()) if p else {}
     seq = SEQUENCE_RE.search(cell_text)
     events = [read_event(parse_attrs(e)) for e in EVENT_RE.findall(seq.group())] if seq else []
+    if _int(attrs, "seqstepmode", 1) != 1:
+        events = [from_free_time(e) for e in events]
     return {
         "slot": _int(attrs, "celldisppos"),
         "name": attrs.get("cellname", ""),
@@ -300,6 +332,8 @@ def write_sequence(body: str, seq: dict, newline: str) -> str:
     """Replace or add the noteseq cell for seq["slot"] in a track body."""
     slot = _check(seq["slot"], 0, 7, "sequence slot")
     values = seq_values(seq)
+    if not values["seqstepmode"]:
+        seq = {**seq, "events": [to_free_time(e) for e in seq["events"]]}
     existing = [m for m in NOTESEQ_RE.finditer(body)]
     for m in existing:
         p = PARAMS_RE.search(m.group())
