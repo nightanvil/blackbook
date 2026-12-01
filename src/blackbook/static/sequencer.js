@@ -1056,7 +1056,10 @@ function stepGrid(track, seq) {
       led,
       euIcon,
       huIcon,
-      el("b", {}, info.number), " ", el("span", { class: "seq-pad-name" }, info.name)));
+      // Piano roll: the note name on a key, white or black as on a keyboard, the slice name after it
+      piano ? el("span", { class: "seq-key" + (info.black ? " black" : "") }, info.number) : el("b", {}, info.number),
+      piano ? null : " ",
+      el("span", { class: "seq-pad-name" }, info.name)));
     for (let s = 0; s < steps; s++) {
       grid.append(el("div", {
         class: "seq-cell" + (Math.floor(s / 4) % 2 ? " odd" : "") + (info.black ? " black" : ""),
