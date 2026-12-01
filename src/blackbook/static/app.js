@@ -2126,6 +2126,21 @@ async function padDuration(pad) {
   return pad.duration;
 }
 
+// Tempo found by listening to the file; says so when the file has no clear pulse
+function bpmAnalysis(pad, beats) {
+  const box = el("div", { class: "muted" }, "Analyzing the tempo ...");
+  api("GET", "/api/bpm?src=" + encodeURIComponent(pad.source)).then((r) => {
+    if (r.uncertain || !r.bpm) { box.textContent = "Tempo analysis: unsure, the file has no clear pulse (pads, drones and ambience often have none)."; return; }
+    const alt = r.alternatives.filter((a) => a.beats && a.beats !== r.beats && a.score >= 0.6 * r.alternatives[0].score)
+      .map((a) => `${a.bpm.toFixed(1)} BPM (${a.beats} beats)`).join(", ");
+    const quality = r.confidence >= 0.6 ? "" : " (low confidence)";
+    box.replaceChildren(`Tempo analysis: ${r.bpm.toFixed(1)} BPM, ${r.beats} beats${quality}.${alt ? " Also fits: " + alt + "." : ""} `,
+      beats !== r.beats ? el("button", { class: "small", title: "Beat # from the analysis of the file",
+        onclick: () => { pad.params.beatcount = Math.min(512, r.beats); renderPadEditor(); } }, `Set Beat # to ${r.beats}`) : null);
+  }).catch(() => { box.textContent = ""; });
+  return box;
+}
+
 function beatHelper(pad, slot) {
   const box = el("div", { class: "beat-help" }, el("span", { class: "muted" }, "Reading the file ..."));
   padDuration(pad).then((seconds) => {
@@ -2144,6 +2159,14 @@ function beatHelper(pad, slot) {
       }
     }
     const parts = [el("div", {}, ...line)];
+    const inProject = typeof proj !== "undefined" && proj.padsOpen && proj.tempo;
+    if (!bpm && inProject) {
+      const exact = (seconds * proj.tempo) / 60;
+      const suggestion = Math.min(512, Math.max(1, Math.round(exact)));
+      parts.push(el("div", { class: "muted" }, `At the project tempo of ${proj.tempo} BPM the file would be ${exact.toFixed(2)} beats; only a guess, the file may not be at the project tempo. `,
+        beats !== suggestion && Math.abs(exact - suggestion) < 0.05 ? el("button", { class: "small", onclick: () => { pad.params.beatcount = suggestion; renderPadEditor(); } }, `Set Beat # to ${suggestion}`) : null));
+    }
+    parts.push(bpmAnalysis(pad, beats));
     const group = selectedPads();
     if (group.length > 1 && pad === group[0]) {
       parts.push(el("div", {}, el("button", { class: "small", title: "Beat # from the tempo in each file name and the length of each file; pads without a tempo in the name stay as they are",

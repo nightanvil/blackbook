@@ -28,6 +28,7 @@ from pydantic import BaseModel, Field
 
 from . import (
     audioedit,
+    bpm,
     builder,
     padparams,
     patchedit,
@@ -65,7 +66,7 @@ log = logging.getLogger("blackbook.server")
 
 STATIC_DIR = Path(__file__).parent / "static"
 # Requests that run all the time while the page is open; logged only when slow or failing
-QUIET_PATHS = ("/static/", "/api/audio", "/api/pcm", "/api/card/status", "/api/progress", "/api/log", "/api/wavinfo")
+QUIET_PATHS = ("/static/", "/api/audio", "/api/pcm", "/api/card/status", "/api/progress", "/api/log", "/api/wavinfo", "/api/bpm")
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # Requests that change files on the card; they run one after the other
@@ -1912,6 +1913,22 @@ def create_app(
         except (WavError, OSError) as exc:
             raise HTTPException(400, str(exc)) from exc
         return {"info": info.describe(), "frames": info.frames, "duration": info.duration, "cues": info.cues}
+
+    bpm_cache: dict[tuple[str, int, int], dict] = {}
+
+    @app.get("/api/bpm")
+    def bpm_estimate(src: str) -> dict:
+        path = sources.resolve(src)
+        try:
+            stat = path.stat()
+            key = (str(path), stat.st_mtime_ns, stat.st_size)
+            if key not in bpm_cache:
+                if len(bpm_cache) > 64:
+                    bpm_cache.clear()
+                bpm_cache[key] = bpm.analyze(path)
+        except (WavError, OSError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return bpm_cache[key]
 
     @app.post("/api/multisample/automap")
     def multisample_automap(body: AutomapIn) -> list[dict]:
