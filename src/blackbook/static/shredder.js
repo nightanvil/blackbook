@@ -117,10 +117,18 @@ const shredderPlayer = {
     const fx = fxEngine.connectVoice(ctx, bus, params, opts.velocity ?? 1, opts.fxInfo || padFxContext(), when, () => shredderParams(pad));
     const [start] = shredderSliceRange(pad, index, buffer.length);
     const launch = params.samtrigtype ?? 0;
+    // Toggle: a note switches the Shredder on, the next note switches it off, whatever slice it plays
+    if (launch === 2 && !opts.preview) {
+      const on = [...this.voices].filter((o) => !o.preview && o.toggle && o.pad === pad && !o.done && o.when < when && o.until > when);
+      if (on.length) {
+        on.forEach((o) => { o.until = when; });
+        return null;
+      }
+    }
     const v = {
       ctx, pad, index, buffer, bus, fx, when, next: when, first: true, live: new Set(),
-      start, pos: start, preview: !!opts.preview,
-      // Gate stops with the note, Trigger and Toggle play to the end of the slice
+      start, pos: start, preview: !!opts.preview, toggle: launch === 2,
+      // Gate stops with the note, Trigger and Toggle play to the end of the slice (with Play Thru the file)
       until: launch === 1 && opts.gate ? when + opts.gate : Infinity,
     };
     if (!v.preview) {

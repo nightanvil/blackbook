@@ -43,6 +43,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Fixed
 
+- Shredder tracks with Launch Toggle: a note in a sequence switches the Shredder on and the next note switches it off, as on the device. Before, every note played to the end of its slice, with Play Thru to the end of the file, and sounded endless.
 - Sequences with Snap off are read and written as the device does: ticks per quarter note and steps of 1/16, whatever Step Len says. Before, such a sequence was written in ticks per step and played four times slower on the device, and sequences recorded on the device with Snap off showed squeezed into the first steps. Step Len is locked while Snap is off, and switching Snap keeps every note at its time.
 - Top bar: with the new FX button the controls ran into the view tabs on windows around 1400 pixels wide, and below 1050 pixels the view tabs ran into the app name. Controls and view tabs now always keep their width, the app name gives way first, the volume slider and the PID are hidden below 1200 pixels, the GitHub and Ko-fi links below 1050 pixels, and below 860 pixels the page scrolls sideways.
 

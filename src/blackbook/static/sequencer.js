@@ -1308,7 +1308,7 @@ function stepGrid(track, seq) {
       el("span", { class: "muted hint-small" }, `Offset ${low / OFFSET_UNIT} to +${high / OFFSET_UNIT} as on the device (10 ticks each, a step has ${TICKS}).` + (seq && seq.snap ? " Snap off allows -48, half a step, as with notes recorded on the device." : ""))),
     el("div", { class: "seq-grid-wrap" }, grid, velocityLane(seq, steps)),
     el("p", { class: "muted hint-small" }, piano
-      ? "Piano roll: one row per note, highest on top; C2 (note 36) plays slice 1, every note up the next slice. Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it in time or to another note, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > after a row name move the notes of that row by one offset. Right-click a note name for row tools, ⋯ for sequence tools. Space plays and stops. Playback runs each slice through the grain engine with the Shredder's settings; Launch Gate ends a slice with the note, Trigger and Toggle play it to its end, Poly Mono cuts the slice before. Changes in the Shredder tab are heard while it plays."
+      ? "Piano roll: one row per note, highest on top; C2 (note 36) plays slice 1, every note up the next slice. Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it in time or to another note, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > after a row name move the notes of that row by one offset. Right-click a note name for row tools, ⋯ for sequence tools. Space plays and stops. Playback runs each slice through the grain engine with the Shredder's settings; Launch Gate ends a slice with the note, Trigger plays it to its end, Toggle plays until the next note switches it off, Poly Mono cuts the slice before. Changes in the Shredder tab are heard while it plays."
       : "Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > after a row name move the notes of that row by one offset. Right-click a pad name for row tools, ⋯ for sequence tools. Space plays and stops. Playback follows step length, velocity, probability, offset and the pad's level, pitch, pan, start and length; swing and choke groups are approximated, effects are heard on the device only."));
 }
 
@@ -2256,8 +2256,9 @@ const seqPlayer = {
     const buffer = shredderPlayer.cached(ctx, pad.source);
     if (!buffer) { shredderPlayer.buffer(ctx, pad.source).catch(() => {}); return; }
     const at = Math.max(when, ctx.currentTime);
-    if (track === currentTrack()) this.flash(pitch, at, gate || 0);
-    shredderPlayer.startVoice(pad, buffer, index, at, { velocity: velocity / 127, fxInfo: projectFxContext(track), gate });
+    const voice = shredderPlayer.startVoice(pad, buffer, index, at, { velocity: velocity / 127, fxInfo: projectFxContext(track), gate });
+    // A note that switches a Toggle slice off does not light up
+    if (voice && track === currentTrack()) this.flash(pitch, at, gate || 0);
   },
 
   async hit(pad, velocity) {
