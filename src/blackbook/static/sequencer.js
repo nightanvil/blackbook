@@ -303,7 +303,7 @@ function closePads() {
 const builderRenderPads = renderPads;
 renderPads = function renderPadsAndProject(...args) {
   builderRenderPads(...args);
-  if (proj.padsOpen) { renderProjectHead(); schedulePadHistory(); }
+  if (proj.padsOpen) { renderProjectHead(); schedulePadHistory(); markLoopBank(); }
 };
 const builderRenderLoopGroups = renderLoopGroups;
 renderLoopGroups = function renderLoopGroupsAndProject(...args) {
@@ -927,7 +927,13 @@ function markLoopBank() {
   }
   const lane = seqPlayer.lanes.find((l) => l.track === track);
   const pads = proj.padsOpen ? document.getElementById("pads") : null;
-  if (pads) [...pads.children].forEach((node, slot) => node.classList.toggle("on", !!(lane && lane.running && lane.running.has(slot))));
+  // In the Loops tab the pads of sounding loops light up, as the pads of one-shot tracks do while they play
+  const now = audioOut.ctx ? audioOut.ctx.currentTime : 0;
+  const sounding = (slot) => {
+    const entry = lane && lane.running ? lane.running.get(slot) : null;
+    return !!entry && entry.start <= now + 0.01 && (entry.stopAt == null || entry.stopAt > now);
+  };
+  if (pads && !pads.classList.contains("slices")) [...pads.children].forEach((node, slot) => node.classList.toggle("on", sounding(slot)));
 }
 
 function playButton(editable) {
@@ -2083,12 +2089,15 @@ const seqPlayer = {
     const track = lane.track;
     const tempo = proj.tempo;
     if (!lane.running) { lane.running = new Map(); lane.preparing = new Map(); }
+    // Loops switched on before playback start with it; after the first moments they wait for their quant
+    if (!lane.started && ctx.currentTime > lane.loopStart + 0.25) lane.started = true;
     const pads = new Map(trackPads(track).filter((p) => p.source).map((p) => [p.slot, p]));
     const bank = loopBank(track);
     const boundary = (pad) => {
       const quarters = LOOP_QUANT_QUARTERS[(pad.params || {}).quantsize ?? 3] ?? 4;
       const soonest = ctx.currentTime + 0.05;
-      if (!lane.started) return Math.max(lane.loopStart, soonest);
+      // At the start of playback a loop belongs to the start, also when its audio is ready a moment later
+      if (!lane.started) return lane.loopStart;
       if (!quarters) return soonest;
       const span = (quarters * 60) / tempo;
       return lane.loopStart + Math.ceil((soonest - lane.loopStart) / span - 1e-9) * span;
@@ -2125,7 +2134,6 @@ const seqPlayer = {
       lane.running.set(slot, { key, node: this.startLoop(track, lane, pad, job.audio, at), start: at });
       changed = true;
     }
-    lane.started = true;
     if (metronome && seqPrefs().metronome) {
       const beat = 60 / tempo;
       for (let k = Math.ceil((lane.until - lane.loopStart) / beat - 1e-9); lane.loopStart + k * beat < horizon; k++) {
@@ -2165,7 +2173,9 @@ const seqPlayer = {
         markLoopBank();
       }
     };
-    node.start(at);
+    // A loop that should have started already joins in phase: it starts now, that far into its audio
+    const now = ctx.currentTime + 0.02;
+    if (at < now) node.start(now, (now - at) % buffer.duration); else node.start(at);
     return node;
   },
 
