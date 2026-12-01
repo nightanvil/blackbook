@@ -53,6 +53,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Fixed
 
+- Changing pad settings while a pad or sequence plays no longer clicks: cutoff, resonance, overdrive, level, pan, sends and pitch glide to the new value, and switching the filter type, overdrive on or off, or the envelope crossfades.
 - Editing a multisample patch with a missing sample removed that zone from the patch; the zone now stays with its file and window.
 - Shredder tracks with Launch Toggle: a note in a sequence switches the Shredder on and the next note switches it off, as on the device. Before, every note played to the end of its slice, with Play Thru to the end of the file, and sounded endless.
 - Sequences with Snap off are read and written as the device does: ticks per quarter note and steps of 1/16, whatever Step Len says. Before, such a sequence was written in ticks per step and played four times slower on the device, and sequences recorded on the device with Snap off showed squeezed into the first steps. Step Len is locked while Snap is off, and switching Snap keeps every note at its time.

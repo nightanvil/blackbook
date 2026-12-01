@@ -299,6 +299,17 @@ function fxReverbImpulse(ctx, reverb) {
 
 // ---------- nodes ----------
 
+// Time constant of a value that follows an edit while a voice sounds
+const FX_GLIDE_SECONDS = 0.005;
+// Length of the crossfade when a sounding voice switches to a new chain
+const FX_CROSSFADE_SECONDS = 0.012;
+
+// Sets a parameter; with glide it moves there smoothly from its current value
+function fxSet(ctx, param, value, glide) {
+  if (glide) param.setTargetAtTime(value, ctx.currentTime, FX_GLIDE_SECONDS);
+  else param.value = value;
+}
+
 // Gain node that carries two channels; a mono input is copied to both
 function fxStereoGain(ctx, value = 1) {
   const node = ctx.createGain();
@@ -309,11 +320,12 @@ function fxStereoGain(ctx, value = 1) {
   return node;
 }
 
-// Pan with the device rule; returns { input, output }
-function fxPanner(ctx, value) {
+// Pan with the device rule; returns { input, output, set }. A fixed pan at the center is a single node;
+// an adjustable one changes with set(value, glide).
+function fxPanner(ctx, value, adjustable = false) {
   const input = fxStereoGain(ctx);
   const gains = fxPanGains(value);
-  if (gains.left === 1 && gains.right === 1) return { input, output: input };
+  if (!adjustable && gains.left === 1 && gains.right === 1) return { input, output: input, set: null };
   const split = ctx.createChannelSplitter(2);
   const merge = ctx.createChannelMerger(2);
   const left = ctx.createGain();
@@ -325,27 +337,45 @@ function fxPanner(ctx, value) {
   split.connect(right, 1);
   left.connect(merge, 0, 0);
   right.connect(merge, 0, 1);
-  return { input, output: merge };
+  const set = (v, glide) => {
+    const g = fxPanGains(v);
+    fxSet(ctx, left.gain, g.left, glide);
+    fxSet(ctx, right.gain, g.right, glide);
+  };
+  return { input, output: merge, set };
 }
 
-// Filter and overdrive of a pad in this order; returns { input, output }, both the same node when bypassed
+// Filter type and whether the overdrive is in; a change of either needs a new chain
+function fxPadChainShape(params) {
+  const p = params || {};
+  const filter = fxPadFilter(p.dualfilcutoff, p.res);
+  return `${filter ? filter.type : "-"}|${fxOverdriveDrive(p.overdrive) ? 1 : 0}`;
+}
+
+// Filter and overdrive of a pad in this order; returns { input, output, set }, input and output the same
+// node when bypassed. set(params, glide) changes cutoff, resonance and drive within the same shape.
 function fxPadChain(ctx, params) {
   const p = params || {};
   const input = ctx.createGain();
   let last = input;
+  let filterNode = null;
+  let pre = null;
+  const setFilter = (filter, glide) => {
+    fxSet(ctx, filterNode.frequency, Math.min(filter.frequency, ctx.sampleRate / 2 - 1), glide);
+    // Web Audio takes the quality of a low-pass or high-pass in dB
+    fxSet(ctx, filterNode.Q, 20 * Math.log10(filter.q), glide);
+  };
   const filter = fxPadFilter(p.dualfilcutoff, p.res);
   if (filter) {
-    const node = ctx.createBiquadFilter();
-    node.type = filter.type;
-    node.frequency.value = Math.min(filter.frequency, ctx.sampleRate / 2 - 1);
-    // Web Audio takes the quality of a low-pass or high-pass in dB
-    node.Q.value = 20 * Math.log10(filter.q);
-    last.connect(node);
-    last = node;
+    filterNode = ctx.createBiquadFilter();
+    filterNode.type = filter.type;
+    setFilter(filter, false);
+    last.connect(filterNode);
+    last = filterNode;
   }
   const drive = fxOverdriveDrive(p.overdrive);
   if (drive) {
-    const pre = ctx.createGain();
+    pre = ctx.createGain();
     pre.gain.value = drive / OVERDRIVE_RANGE;
     const shaper = ctx.createWaveShaper();
     shaper.curve = fxOverdriveCurve();
@@ -355,7 +385,13 @@ function fxPadChain(ctx, params) {
     last.connect(pre).connect(shaper).connect(post);
     last = post;
   }
-  return { input, output: last };
+  const set = (q, glide) => {
+    const f = fxPadFilter(q.dualfilcutoff, q.res);
+    if (filterNode && f) setFilter(f, glide);
+    const d = fxOverdriveDrive(q.overdrive);
+    if (pre && d) fxSet(ctx, pre.gain, d / OVERDRIVE_RANGE, glide);
+  };
+  return { input, output: last, set };
 }
 
 const fxEngine = {
@@ -462,7 +498,7 @@ const fxEngine = {
     this.key = null;
   },
 
-  // Connects a voice: pad filter and overdrive, pad level with envelope, pad pan, track level, track pan
+  // Connects a voice: pad filter and overdrive, envelope, pad level, pad pan, track level, track pan
   // and master level to the output, and the sends. The pad level sits after the overdrive. The sends are
   // fed after filter and overdrive. The pad send is taken before the track level, the track send after
   // it; both add up. The pad pan applies to the delay, not to the reverb. ctxInfo: { fx, tempo, mix,
@@ -472,62 +508,93 @@ const fxEngine = {
   // Release is not applied, the preview has no note off.
   // Mute of the mixer is not applied, so a muted track can still be edited and heard here.
   // live: a function returning the current pad settings. The voice then follows edits while it sounds
-  // (fxRefreshVoices); the caller ends it with dispose() of the returned handle.
+  // (fxRefreshVoices); the caller ends it with dispose() of the returned handle. Cutoff, resonance,
+  // drive, level, pan, sends and pitch glide to their new values on the running chain. A change of filter
+  // type, overdrive on or off, or of the envelope builds a new chain and crossfades to it.
   connectVoice(ctx, node, params, velocityGain, ctxInfo, when, live) {
     const info = ctxInfo || {};
     const mix = info.mix || {};
     const start = Math.max(ctx.currentTime, when || 0);
-    const peakOf = (p) => fxPadLevel(p.gaindb) * (velocityGain ?? 1);
-    const build = (p, from) => {
+    const envelopeOf = (p) => JSON.stringify([p.envattack, p.envdecay, p.envsus]);
+    const shapeOf = (p) => `${fxPadChainShape(p)}|${envelopeOf(p)}`;
+    const build = (p, from, fadeIn) => {
       const chain = fxPadChain(ctx, p);
+      const envGain = ctx.createGain();
+      fxScheduleEnvelope(envGain.gain, p, start, velocityGain ?? 1, from);
       const padGain = ctx.createGain();
-      fxScheduleEnvelope(padGain.gain, p, start, peakOf(p), from);
-      const padPan = fxPanner(ctx, p.panpos);
+      padGain.gain.value = fxPadLevel(p.gaindb);
+      const padPan = fxPanner(ctx, p.panpos, Boolean(live));
       const trackGain = ctx.createGain();
       trackGain.gain.value = fxLevel(mix.trkgain);
       const trackPan = fxPanner(ctx, mix.trkpan);
       const mainGain = ctx.createGain();
       mainGain.gain.value = fxLevel(info.main);
+      if (fadeIn) {
+        chain.input.gain.setValueAtTime(0, from);
+        chain.input.gain.linearRampToValueAtTime(1, from + FX_CROSSFADE_SECONDS);
+      }
       node.connect(chain.input);
-      chain.output.connect(padGain).connect(padPan.input);
+      chain.output.connect(envGain).connect(padGain).connect(padPan.input);
       padPan.output.connect(trackGain).connect(trackPan.input);
       trackPan.output.connect(mainGain).connect(audioOut.master);
       const outs = [mainGain];
+      const padSends = {};
+      const addSend = (from, value, to, glide) => {
+        const send = ctx.createGain();
+        send.gain.value = glide ? 0 : fxSendGain(value);
+        if (glide) fxSet(ctx, send.gain, fxSendGain(value), true);
+        from.connect(send).connect(this.busFor(ctx, info.fx, info.tempo, info.main)[to]);
+        outs.push(send);
+        return send;
+      };
+      const padSendSources = { fx1send: [padPan.output, "delayIn"], fx2send: [padGain, "reverbIn"] };
       if (this.enabled) {
-        const sends = [
-          [padPan.output, p.fx1send, "delayIn"],
-          [padGain, p.fx2send, "reverbIn"],
-          [trackGain, mix.trkfx1send, "delayIn"],
-          [trackGain, mix.trkfx2send, "reverbIn"],
-        ].filter(([, value]) => value > 0);
-        if (sends.length) {
-          const bus = this.busFor(ctx, info.fx, info.tempo, info.main);
-          for (const [from, value, to] of sends) {
-            const send = ctx.createGain();
-            send.gain.value = fxSendGain(value);
-            from.connect(send).connect(bus[to]);
-            outs.push(send);
-          }
+        for (const [key, [from, to]] of Object.entries(padSendSources)) {
+          if (p[key] > 0) padSends[key] = addSend(from, p[key], to, false);
         }
+        if (mix.trkfx1send > 0) addSend(trackGain, mix.trkfx1send, "delayIn", false);
+        if (mix.trkfx2send > 0) addSend(trackGain, mix.trkfx2send, "reverbIn", false);
       }
-      return { input: chain.input, outs };
+      const set = (q) => {
+        chain.set(q, true);
+        fxSet(ctx, padGain.gain, fxPadLevel(q.gaindb), true);
+        if (padPan.set) padPan.set(q.panpos, true);
+        if (!this.enabled) return;
+        for (const [key, [from, to]] of Object.entries(padSendSources)) {
+          if (padSends[key]) fxSet(ctx, padSends[key].gain, fxSendGain(q[key]), true);
+          else if (q[key] > 0) padSends[key] = addSend(from, q[key], to, true);
+        }
+      };
+      return { input: chain.input, outs, set };
     };
     const first = params || {};
-    let current = build(first, start);
+    let current = build(first, start, false);
     let key = JSON.stringify(first);
+    let shape = shapeOf(first);
     const handle = {
-      // Rebuilds the chain with the current settings and switches the voice over to it
+      // Follows the current settings: glides on the running chain, or crossfades to a new one
       refresh() {
         const p = live && live();
         if (!p) return;
         const next = JSON.stringify(p);
         if (next === key) return;
         key = next;
-        if (node.playbackRate) node.playbackRate.setValueAtTime(Math.pow(2, (p.pitch || 0) / 1000 / 12), ctx.currentTime);
+        if (node.playbackRate) fxSet(ctx, node.playbackRate, Math.pow(2, (p.pitch || 0) / 1000 / 12), true);
+        const nextShape = shapeOf(p);
+        if (nextShape === shape) { current.set(p); return; }
+        shape = nextShape;
+        const now = ctx.currentTime;
         const old = current;
-        current = build(p, ctx.currentTime);
-        try { node.disconnect(old.input); } catch (_) { /* already apart */ }
-        for (const out of old.outs) { try { out.disconnect(); } catch (_) { /* already apart */ } }
+        current = build(p, now, true);
+        for (const out of old.outs) {
+          out.gain.cancelScheduledValues(now);
+          out.gain.setValueAtTime(out.gain.value, now);
+          out.gain.linearRampToValueAtTime(0, now + FX_CROSSFADE_SECONDS);
+        }
+        setTimeout(() => {
+          try { node.disconnect(old.input); } catch (_) { /* already apart */ }
+          for (const out of old.outs) { try { out.disconnect(); } catch (_) { /* already apart */ } }
+        }, FX_CROSSFADE_SECONDS * 1000 + 40);
       },
       dispose() { fxLiveVoices.delete(handle); },
     };
