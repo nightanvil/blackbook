@@ -883,3 +883,8 @@ input[type="number"]:focus { cursor: text; }
 .loop-groups-row button.active .lg-num { color: inherit; border-right-color: color-mix(in srgb, var(--track-ink, #000) 35%, transparent); background: color-mix(in srgb, #000 15%, transparent); }
 .loop-groups-row button.empty { color: var(--muted); }
 .loop-groups-row button.active { background: var(--track, var(--accent)); color: var(--track-ink, var(--accent-ink)); border-color: var(--track, var(--accent)); }
+
+.cc-badge { display: none; font-size: 10px; color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap; }
+body.cc-on .cc-badge { display: block; }
+label > .cc-badge { margin-top: 2px; }
+.iconbtn[aria-pressed="true"] { color: var(--accent); }

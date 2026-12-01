@@ -39,6 +39,7 @@
           <div id="sync-menu" class="syncmenu" hidden></div>
         </div>
         <span class="sep"></span>
+        <button class="iconbtn" id="cc-btn" type="button" aria-pressed="false" title="MIDI CC numbers: show the CC of the blackbox at every control" aria-label="Show MIDI CC numbers"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h16M4 16h16M9 4v8M15 12v8"/></svg></button>
         <div class="themesw" id="theme-switch" role="group" aria-label="Theme">
           <button type="button" data-theme-set="auto" title="Theme: follow the system setting" aria-label="Theme: follow the system setting"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor" stroke="none"/></svg></button>
           <button type="button" data-theme-set="dark" title="Theme: dark" aria-label="Theme: dark"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>
@@ -292,6 +293,7 @@
   <div id="toast"></div>
   <audio id="player"></audio>
   <script src="/static/help.js"></script>
+  <script src="/static/cc.js"></script>
   <script src="/static/waveform.js"></script>
   <script src="/static/fx.js"></script>
   <script src="/static/app.js"></script>

@@ -519,6 +519,18 @@ function storedTheme() {
 }
 
 applyTheme(storedTheme());
+function applyCc(on) {
+  document.body.classList.toggle("cc-on", on);
+  document.getElementById("cc-btn").setAttribute("aria-pressed", String(on));
+}
+
+try { applyCc(localStorage.getItem("blackbook.cc") === "1"); } catch (_) { applyCc(false); }
+document.getElementById("cc-btn").addEventListener("click", () => {
+  const on = !document.body.classList.contains("cc-on");
+  applyCc(on);
+  try { localStorage.setItem("blackbook.cc", on ? "1" : "0"); } catch (_) { /* storage unavailable */ }
+});
+
 document.getElementById("theme-switch").addEventListener("click", (ev) => {
   const button = ev.target.closest("button[data-theme-set]");
   if (!button) return;
@@ -1255,7 +1267,16 @@ function defaultPadParams() {
 
 const PAD_TABS = ["Sound", "Setup", "Env/LFO", "WAV"];
 
+function padSlot(pad) {
+  const found = Object.keys(state.pads).find((slot) => state.pads[slot] === pad);
+  return found == null ? -1 : Number(found);
+}
+
 function paramControl(pad, param) {
+  return ccTag(paramControlBase(pad, param), ccFor(padKind(), param.key, ["oneshot", "loop"].includes(padKind()) ? padSlot(pad) : -1));
+}
+
+function paramControlBase(pad, param) {
   const params = pad.params;
   const value = params[param.key] ?? param.default;
   const label = el("span", { class: "plabel" }, param.label);
