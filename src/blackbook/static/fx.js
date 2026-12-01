@@ -171,19 +171,24 @@ function fxEnvelopeLevel(params, seconds) {
   return sustain + (1 - sustain) * fxFallLevel((seconds - attack) / decay);
 }
 
-// Schedules attack and decay on a gain parameter from when on, scaled by peak
-function fxScheduleEnvelope(param, params, when, peak) {
+// Schedules attack and decay on a gain parameter for a voice that starts at when, scaled by peak. from (at
+// or after when) picks the envelope up at that moment, for a voice whose settings change while it sounds.
+function fxScheduleEnvelope(param, params, when, peak, from = when) {
   const p = params || {};
   const attack = fxEnvelopeSeconds("envattack", p.envattack);
   const decay = fxEnvelopeSeconds("envdecay", p.envdecay);
   const sustain = Math.max(0, Math.min(1000, p.envsus ?? 1000)) / 1000;
-  param.cancelScheduledValues(when);
-  if (attack <= 0 && sustain >= 1) { param.setValueAtTime(peak, when); return; }
+  const start = Math.max(when, from);
+  const skip = start - when;
+  param.cancelScheduledValues(start);
+  if (attack <= 0 && sustain >= 1) { param.setValueAtTime(peak, start); return; }
   const total = attack + decay;
-  const points = Math.max(2, Math.min(4096, Math.ceil(total * 400)));
+  if (skip >= total) { param.setValueAtTime(peak * fxEnvelopeLevel(p, total), start); return; }
+  const span = total - skip;
+  const points = Math.max(2, Math.min(4096, Math.ceil(span * 400)));
   const curve = new Float32Array(points);
-  for (let i = 0; i < points; i++) curve[i] = peak * fxEnvelopeLevel(p, (i / (points - 1)) * total);
-  param.setValueCurveAtTime(curve, when, total);
+  for (let i = 0; i < points; i++) curve[i] = peak * fxEnvelopeLevel(p, skip + (i / (points - 1)) * span);
+  param.setValueCurveAtTime(curve, start, span);
 }
 
 // All sends, pad and track, delay and reverb: (percent - 100) x 0.4 dB, 0 is silence
@@ -466,37 +471,68 @@ const fxEngine = {
   // APPROX: the envelope shares the pad level stage; its place relative to the overdrive was not measured.
   // Release is not applied, the preview has no note off.
   // Mute of the mixer is not applied, so a muted track can still be edited and heard here.
-  connectVoice(ctx, node, params, velocityGain, ctxInfo, when) {
-    const p = params || {};
+  // live: a function returning the current pad settings. The voice then follows edits while it sounds
+  // (fxRefreshVoices); the caller ends it with dispose() of the returned handle.
+  connectVoice(ctx, node, params, velocityGain, ctxInfo, when, live) {
     const info = ctxInfo || {};
     const mix = info.mix || {};
-    const chain = fxPadChain(ctx, p);
-    const padGain = ctx.createGain();
-    fxScheduleEnvelope(padGain.gain, p, Math.max(ctx.currentTime, when || 0), fxPadLevel(p.gaindb) * (velocityGain ?? 1));
-    const padPan = fxPanner(ctx, p.panpos);
-    const trackGain = ctx.createGain();
-    trackGain.gain.value = fxLevel(mix.trkgain);
-    const trackPan = fxPanner(ctx, mix.trkpan);
-    const mainGain = ctx.createGain();
-    mainGain.gain.value = fxLevel(info.main);
-    node.connect(chain.input);
-    chain.output.connect(padGain).connect(padPan.input);
-    padPan.output.connect(trackGain).connect(trackPan.input);
-    trackPan.output.connect(mainGain).connect(audioOut.master);
-    if (!this.enabled) return;
-    const sends = [
-      [padPan.output, p.fx1send, "delayIn"],
-      [padGain, p.fx2send, "reverbIn"],
-      [trackGain, mix.trkfx1send, "delayIn"],
-      [trackGain, mix.trkfx2send, "reverbIn"],
-    ].filter(([, value]) => value > 0);
-    if (!sends.length) return;
-    const bus = this.busFor(ctx, info.fx, info.tempo, info.main);
-    for (const [from, value, to] of sends) {
-      const send = ctx.createGain();
-      send.gain.value = fxSendGain(value);
-      from.connect(send).connect(bus[to]);
-    }
+    const start = Math.max(ctx.currentTime, when || 0);
+    const peakOf = (p) => fxPadLevel(p.gaindb) * (velocityGain ?? 1);
+    const build = (p, from) => {
+      const chain = fxPadChain(ctx, p);
+      const padGain = ctx.createGain();
+      fxScheduleEnvelope(padGain.gain, p, start, peakOf(p), from);
+      const padPan = fxPanner(ctx, p.panpos);
+      const trackGain = ctx.createGain();
+      trackGain.gain.value = fxLevel(mix.trkgain);
+      const trackPan = fxPanner(ctx, mix.trkpan);
+      const mainGain = ctx.createGain();
+      mainGain.gain.value = fxLevel(info.main);
+      node.connect(chain.input);
+      chain.output.connect(padGain).connect(padPan.input);
+      padPan.output.connect(trackGain).connect(trackPan.input);
+      trackPan.output.connect(mainGain).connect(audioOut.master);
+      const outs = [mainGain];
+      if (this.enabled) {
+        const sends = [
+          [padPan.output, p.fx1send, "delayIn"],
+          [padGain, p.fx2send, "reverbIn"],
+          [trackGain, mix.trkfx1send, "delayIn"],
+          [trackGain, mix.trkfx2send, "reverbIn"],
+        ].filter(([, value]) => value > 0);
+        if (sends.length) {
+          const bus = this.busFor(ctx, info.fx, info.tempo, info.main);
+          for (const [from, value, to] of sends) {
+            const send = ctx.createGain();
+            send.gain.value = fxSendGain(value);
+            from.connect(send).connect(bus[to]);
+            outs.push(send);
+          }
+        }
+      }
+      return { input: chain.input, outs };
+    };
+    const first = params || {};
+    let current = build(first, start);
+    let key = JSON.stringify(first);
+    const handle = {
+      // Rebuilds the chain with the current settings and switches the voice over to it
+      refresh() {
+        const p = live && live();
+        if (!p) return;
+        const next = JSON.stringify(p);
+        if (next === key) return;
+        key = next;
+        if (node.playbackRate) node.playbackRate.setValueAtTime(Math.pow(2, (p.pitch || 0) / 1000 / 12), ctx.currentTime);
+        const old = current;
+        current = build(p, ctx.currentTime);
+        try { node.disconnect(old.input); } catch (_) { /* already apart */ }
+        for (const out of old.outs) { try { out.disconnect(); } catch (_) { /* already apart */ } }
+      },
+      dispose() { fxLiveVoices.delete(handle); },
+    };
+    if (live) fxLiveVoices.add(handle);
+    return handle;
   },
 };
 
@@ -573,4 +609,19 @@ function fxPanel(fx, onChange, redraw, resetPrefix) {
     return el("div", { class: "fx-group" }, el("h4", {}, title), el("div", { class: "pad-form" }, controls));
   };
   return el("div", { class: "fx-groups", title: FX_APPROX_NOTE }, group("delay", "Delay"), group("reverb", "Reverb"));
+}
+
+// Voices that follow edits of their pad while they sound. Every change in a pad editor calls
+// fxRefreshVoices; the voices pick it up together after 15 ms, so a knob turn does not rebuild them per pixel.
+const fxLiveVoices = new Set();
+let fxRefreshPending = false;
+
+function fxRefreshVoices() {
+  if (fxRefreshPending) return;
+  fxRefreshPending = true;
+  setTimeout(() => {
+    fxRefreshPending = false;
+    for (const voice of [...fxLiveVoices]) voice.refresh();
+    if (typeof previewFollowEdits === "function") previewFollowEdits();
+  }, 15);
 }

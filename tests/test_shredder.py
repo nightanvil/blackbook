@@ -120,6 +120,8 @@ def test_shredder_params_table() -> None:
     keys = [p["key"] for p in padparams.describe("shredder")]
     assert {"gransgrainsize", "gransgraindensity", "gransspeed", "granssyncrate", "polymodeslice", "playthru"} <= set(keys)
     assert "polymode" not in keys and "reverse" not in keys
+    # No pad sends on a Shredder, only the track sends of the mixer
+    assert "fx1send" not in keys and "fx2send" not in keys
     defaults = {p["key"]: p["default"] for p in padparams.describe("shredder")}
     assert defaults["gransspeed"] == 1000 and defaults["samtrigtype"] == 0
     assert padparams.validate({"gransspeed": 2000, "granssyncrate": 14}, "Shredder", "shredder") == []
@@ -236,3 +238,12 @@ def test_slices_lines_and_positions() -> None:
     cell = "\n".join(templates.samasst_cell({"filename": "a.wav"}, "", [0, 10]))
     assert patchedit.slice_positions(cell) == [0, 10]
     assert patchedit.slice_positions("<cell><params/><slices/></cell>") == []
+
+
+def test_pitched_note_written_without_pad() -> None:
+    xml = projectseq.event_xml({"step": 4, "pitch": 40, "lencount": 3, "lentks": 2880, "velocity": 90})
+    assert xml == '<seqevent step="4" type="note" strtks="3840" pitch="40" lencount="3" lentks="2880" velocity="90"/>'
+    text = SHREDDER_PROJECT.replace("<sequence/>", "<sequence>" + xml + "</sequence>")
+    (track,) = projectseq.read_project(text)["tracks"]
+    (event,) = track["sequences"][0]["events"]
+    assert event["pitch"] == 40 and event["chan"] == 0 and event["lencount"] == 3

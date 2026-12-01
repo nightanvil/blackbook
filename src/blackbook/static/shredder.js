@@ -50,17 +50,32 @@ function shredderSelectedSlice() {
 const HANN = Float32Array.from({ length: 256 }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / 255));
 const HANN_SECOND_HALF = HANN.slice(128);
 
+// Settings of a Shredder pad with the defaults of a new one filled in
+function shredderParams(pad) {
+  const defaults = Object.fromEntries((state.padParamsByType.shredder || []).map((p) => [p.key, p.default]));
+  return { ...defaults, ...((pad && pad.params) || {}) };
+}
+
+// Grain voices of the editor preview and of the sequencer. Every planning pass reads the settings and slices
+// of the pad again, so edits are heard while a slice plays.
 const shredderPlayer = {
-  voice: null,
+  voices: new Set(),
+  preview: null,
+  timer: 0,
   buffers: new Map(),
 
-  get playing() { return this.voice !== null; },
+  get playing() { return this.preview !== null; },
 
-  playingSlice(pad) { return this.voice && this.voice.pad === pad ? this.voice.index : null; },
+  playingSlice(pad) { return this.preview && this.preview.pad === pad ? this.preview.index : null; },
+
+  cached(ctx, source) {
+    const entry = this.buffers.get(source);
+    return entry && entry.ctx === ctx ? entry.buffer : null;
+  },
 
   async buffer(ctx, source) {
-    const cached = this.buffers.get(source);
-    if (cached && cached.ctx === ctx) return cached.buffer;
+    const cached = this.cached(ctx, source);
+    if (cached) return cached;
     const audio = await loadPcm(source);
     const buffer = ctx.createBuffer(audio.channels.length, audio.channels[0].length, audio.rate);
     audio.channels.forEach((data, c) => buffer.copyToChannel(data, c));
@@ -71,10 +86,11 @@ const shredderPlayer = {
 
   // A second start of the same slice stops it, as Toggle does on the device
   async toggle(pad, index) {
-    if (this.voice && this.voice.pad === pad && this.voice.index === index) { this.stop(); return; }
+    if (this.preview && this.preview.pad === pad && this.preview.index === index) { this.stop(); return; }
     await this.start(pad, index);
   },
 
+  // Editor preview: one slice until its end, a second click or another preview
   async start(pad, index) {
     if (!pad || !pad.source) return;
     this.stop();
@@ -82,88 +98,146 @@ const shredderPlayer = {
     wavePlayer.stop();
     padPreview.stop();
     const ctx = audioOut.context();
-    const voice = { pad, index, live: new Set(), timer: 0 };
-    this.voice = voice;
+    const token = {};
+    this.preview = token;
     markShredderPlaying();
     let buffer;
-    try { buffer = await this.buffer(ctx, pad.source); } catch (err) { if (this.voice === voice) this.stop(); toast(err.message, true); return; }
-    if (this.voice !== voice) return;
-    const params = { ...defaultPadParams(), ...(pad.params || {}) };
-    const fxInfo = padFxContext();
-    const [start, end] = shredderSliceRange(pad, index, buffer.length);
-    const when = ctx.currentTime + 0.03;
-    const bus = ctx.createGain();
-    fxEngine.connectVoice(ctx, bus, params, 1, fxInfo, when);
-    Object.assign(voice, {
-      ctx, buffer, params, bus, when, start, end, next: when, first: true,
-      speed: (params.gransspeed ?? 1000) / 1000,
-      pitch: Math.pow(2, (params.pitch || 0) / 1000 / 12),
-      interval: shredderIntervalSeconds(params, fxInfo.tempo),
-      jitter: (params.gransgrainjitter || 0) / 1000,
-      detune: (params.gransgraindetune || 0) / 1000,
-      window: shredderWindowSeconds(params.gransgrainwindow) * buffer.sampleRate,
-    });
-    voice.length = shredderGrainLength(params, voice.interval);
-    this.schedule(voice);
-    voice.timer = setInterval(() => this.schedule(voice), 25);
+    try { buffer = await this.buffer(ctx, pad.source); } catch (err) { if (this.preview === token) this.stop(); toast(err.message, true); return; }
+    if (this.preview !== token) return;
+    this.preview = this.startVoice(pad, buffer, index, ctx.currentTime + 0.03, { fxInfo: padFxContext(), preview: true });
+    markShredderPlaying();
     markPlaying();
   },
 
+  // One slice from `when`. opts: velocity (0 to 1), fxInfo, gate (seconds the note is held), preview
+  startVoice(pad, buffer, index, when, opts = {}) {
+    const ctx = audioOut.context();
+    const params = shredderParams(pad);
+    const bus = ctx.createGain();
+    const fx = fxEngine.connectVoice(ctx, bus, params, opts.velocity ?? 1, opts.fxInfo || padFxContext(), when, () => shredderParams(pad));
+    const [start] = shredderSliceRange(pad, index, buffer.length);
+    const launch = params.samtrigtype ?? 0;
+    const v = {
+      ctx, pad, index, buffer, bus, fx, when, next: when, first: true, live: new Set(),
+      start, pos: start, preview: !!opts.preview,
+      // Gate stops with the note, Trigger and Toggle play to the end of the slice
+      until: launch === 1 && opts.gate ? when + opts.gate : Infinity,
+    };
+    if (!v.preview) {
+      // Mono: a new slice ends the one before; Poly 2 keeps one more
+      const others = [...this.voices].filter((o) => !o.preview && o.pad === pad && !o.done);
+      const keep = (params.polymodeslice ?? 0) === 1 ? 1 : 0;
+      others.slice(0, Math.max(0, others.length - keep)).forEach((o) => { o.until = Math.min(o.until, when); });
+    }
+    this.voices.add(v);
+    this.schedule(v);
+    if (!this.timer) this.timer = setInterval(() => { for (const voice of [...this.voices]) this.schedule(voice); }, 25);
+    return v;
+  },
+
   // Grains are planned a little ahead: one interval apart, shifted by Jitter, read from the play position
-  // scattered by Window, detuned at random, each under a Hann window; the first grain is its second half
+  // scattered by Window, detuned at random, each under a Hann window; the first grain is its second half.
+  // The play position moves on by Speed for every interval.
   schedule(v) {
-    if (this.voice !== v) return;
+    if (v.done) return;
     const ctx = v.ctx;
     const rate = v.buffer.sampleRate;
     const horizon = ctx.currentTime + 0.15;
-    while (!v.done && v.next < horizon) {
-      const position = v.start + v.speed * (v.next - v.when) * rate;
-      if (v.speed > 0 && position >= v.end) { v.done = true; break; }
-      const shift = v.first ? 0 : (Math.random() * 2 - 1) * v.jitter * v.interval;
+    const p = shredderParams(v.pad);
+    const slices = shredderSlices(v.pad);
+    if (v.index >= slices.length || !v.pad.source) { this.finish(v); return; }
+    const [start, end] = shredderSliceRange(v.pad, v.index, v.buffer.length);
+    // A slice moved while it plays: the play position keeps its place inside the slice
+    if (start !== v.start) { v.pos += start - v.start; v.start = start; }
+    const speed = (p.gransspeed ?? 1000) / 1000;
+    const interval = shredderIntervalSeconds(p, (v.preview ? padFxContext() : seqFxContext()).tempo);
+    const length = shredderGrainLength(p, interval);
+    const pitch = Math.pow(2, (p.pitch || 0) / 1000 / 12);
+    const jitter = (p.gransgrainjitter || 0) / 1000;
+    const detune = (p.gransgraindetune || 0) / 1000;
+    const window = shredderWindowSeconds(p.gransgrainwindow) * rate;
+    v.speed = speed;
+    v.end = end;
+    while (v.next < horizon) {
+      if ((speed > 0 && v.pos >= end) || v.next >= v.until) { v.done = true; break; }
+      const shift = v.first ? 0 : (Math.random() * 2 - 1) * jitter * interval;
       const at = Math.max(ctx.currentTime, v.next + shift);
-      const ratio = v.pitch * Math.pow(2, ((Math.random() * 2 - 1) * v.detune) / 12);
-      const length = v.first ? v.length / 2 : v.length;
-      const read = Math.min(Math.max(0, position + (Math.random() - 0.5) * v.window), v.buffer.length - 1);
+      const ratio = pitch * Math.pow(2, ((Math.random() * 2 - 1) * detune) / 12);
+      const span = v.first ? length / 2 : length;
+      const read = Math.min(Math.max(0, v.pos + (Math.random() - 0.5) * window), v.buffer.length - 1);
       const source = ctx.createBufferSource();
       source.buffer = v.buffer;
       source.playbackRate.value = ratio;
       const gain = ctx.createGain();
       gain.gain.value = 0;
-      gain.gain.setValueCurveAtTime(v.first ? HANN_SECOND_HALF : HANN, at, length);
+      gain.gain.setValueCurveAtTime(v.first ? HANN_SECOND_HALF : HANN, at, span);
       source.connect(gain).connect(v.bus);
-      source.start(at, read / rate, length * ratio);
-      source.stop(at + length + 0.01);
+      source.start(at, read / rate, span * ratio);
+      source.stop(at + span + 0.01);
       v.live.add(source);
       source.onended = () => {
         v.live.delete(source);
         gain.disconnect();
-        if (v.done && !v.live.size && this.voice === v) this.stop();
+        if (v.done && !v.live.size) this.finish(v);
       };
-      v.next += v.interval;
+      v.posAt = v.next;
+      v.posFrom = v.pos;
+      v.next += interval;
+      v.pos += speed * interval * rate;
       v.first = false;
+    }
+    if (v.done && !v.live.size) this.finish(v);
+  },
+
+  finish(v) {
+    if (!this.voices.has(v)) return;
+    this.voices.delete(v);
+    v.done = true;
+    for (const source of v.live) { try { source.stop(); } catch (_) { /* not started yet */ } }
+    v.live.clear();
+    v.fx.dispose();
+    setTimeout(() => v.bus.disconnect(), 50);
+    if (!this.voices.size) { clearInterval(this.timer); this.timer = 0; }
+    if (this.preview === v) {
+      this.preview = null;
+      markShredderPlaying();
+      if (typeof markPlaying === "function") markPlaying();
     }
   },
 
-  // Read position of the playing slice in frames, for the playhead
+  // Read position of the previewed slice in frames, for the playhead
   position() {
-    const v = this.voice;
-    if (!v || !v.ctx) return null;
-    const elapsed = Math.max(0, v.ctx.currentTime - v.when);
-    return Math.min(v.end, v.start + v.speed * elapsed * v.buffer.sampleRate);
+    const v = this.preview;
+    if (!v || !v.ctx || v.posAt == null) return null;
+    const pos = v.posFrom + v.speed * (v.ctx.currentTime - v.posAt) * v.buffer.sampleRate;
+    return Math.max(v.start, Math.min(v.end, pos));
   },
 
+  // Ends the editor preview
   stop() {
-    const v = this.voice;
-    if (!v) return;
-    this.voice = null;
-    clearInterval(v.timer);
-    for (const source of v.live) { try { source.stop(); } catch (_) { /* not started yet */ } }
-    v.live.clear();
-    if (v.bus) setTimeout(() => v.bus.disconnect(), 50);
+    const v = this.preview;
+    this.preview = null;
+    if (v && v.ctx) this.finish(v);
     markShredderPlaying();
-    if (typeof markPlaying === "function") markPlaying();
+  },
+
+  // Ends the voices of the sequencer, the editor preview plays on
+  stopSequencer() {
+    for (const v of [...this.voices]) if (!v.preview) this.finish(v);
+  },
+
+  // Ends every voice, also those of the sequencer
+  stopAll() {
+    for (const v of [...this.voices]) this.finish(v);
+    this.preview = null;
+    markShredderPlaying();
   },
 };
+
+// Tempo and mixer for slices played by the sequencer
+function seqFxContext() {
+  return typeof proj !== "undefined" && proj.data ? projectFxContext(currentTrack()) : padFxContext();
+}
 
 function markShredderPlaying() {
   const grid = document.getElementById("pads");

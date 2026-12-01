@@ -819,3 +819,8 @@ input[type="number"]:focus { cursor: text; }
 .slice-wave { cursor: crosshair; }
 .wav-tools .sep { width: 1px; align-self: stretch; background: var(--line); }
 .wav-tools .num { width: 72px; }
+
+/* Piano roll: rows of black keys are darker, as on a keyboard */
+.seq-grid.piano .seq-pad.black { background: color-mix(in srgb, var(--panel-2) 70%, #000); }
+.seq-grid.piano .seq-cell.black { filter: brightness(0.82); }
+.seq-ev::after { content: ""; position: absolute; right: 0; top: 0; bottom: 0; width: 6px; cursor: ew-resize; }

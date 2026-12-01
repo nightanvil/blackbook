@@ -265,7 +265,7 @@ function openPads(container) {
   main.dataset.type = kind;
   main.style.setProperty("--track", TRACK_COLORS[track.position] || "var(--accent)");
   fill(container,
-    kind === "oneshot" ? el("div", { id: "proj-transport", class: "seq-transport", style: `--track:${TRACK_COLORS[track.position] || "var(--accent)"};--track-ink:${TRACK_INK[track.position] || "var(--accent-ink)"}` }) : null,
+    kind === "oneshot" || kind === "shredder" ? el("div", { id: "proj-transport", class: "seq-transport", style: `--track:${TRACK_COLORS[track.position] || "var(--accent)"};--track-ink:${TRACK_INK[track.position] || "var(--accent-ink)"}` }) : null,
     el("div", { class: "proj-pads" }, browser, main),
     el("p", { class: "muted hint-small" }, kind === "shredder"
       ? "This is the Shredder of the track in this project: its WAV, the slices and the sound and grain settings. Drag a WAV from the browser onto the slice grid to replace the sample. Save to card writes the changes into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."
@@ -851,7 +851,7 @@ function renderTransport() {
   const wrap = document.getElementById("proj-transport");
   if (!wrap) return;
   const track = currentTrack();
-  if (!track || track.type !== "samtrack") { wrap.replaceChildren(); return; }
+  if (!seqEditable(track)) { wrap.replaceChildren(); return; }
   const seq = currentSeq();
   fill(wrap,
     el("div", { class: "seq-transport-row" },
@@ -869,12 +869,12 @@ function renderSequencer() {
   if (!wrap || !track) { if (wrap) wrap.replaceChildren(); return; }
   const seq = currentSeq();
   const tabs = seqTabs(track);
-  const editable = track.type === "samtrack";
+  const editable = seqEditable(track);
   const settings = seqSettings(seq, editable);
   const body = editable ? stepGrid(track, seq) : el("p", { class: "muted" },
     track.type === "looptrack"
       ? "Loop tracks play loop groups instead of note sequences. The loops and loop groups of this track are in the Loops tab."
-      : seq ? `${seq.events.length} notes. Editing sequences of ${TRACK_LABELS[track.type] || track.type} tracks is not supported yet, only one-shot tracks.` : "Empty slot.");
+      : seq ? `${seq.events.length} notes. Editing sequences of ${TRACK_LABELS[track.type] || track.type} tracks is not supported yet, only one-shot and Shredder tracks.` : "Empty slot.");
   wrap.style.setProperty("--track", TRACK_COLORS[track.position] || "var(--accent)");
   wrap.style.setProperty("--track-ink", TRACK_INK[track.position] || "var(--accent-ink)");
   fill(wrap,
@@ -940,47 +940,126 @@ function removeHidden() {
   editEvents((seq) => { seq.events = seq.events.filter((e) => seq.stepcount === 0 || e.step < seq.stepcount); });
 }
 
+// ---------- rows of the grid: pads of a one-shot track, notes of a pitched track (piano roll) ----------
+
+// Track types whose sequences address notes: an event's pitch is the MIDI note, chan stays 0. One-shot tracks
+// address a pad with chan (pitch 0). Shredder note 36 (C2) plays slice 1.
+const PIANO_TRACKS = new Set(["granslicertrack"]);
+const SLICE_BASE_NOTE = 36;
+const BLACK_KEYS = new Set([1, 3, 6, 8, 10]);
+
+function isPiano(track) { return !!track && PIANO_TRACKS.has(track.type); }
+function seqEditable(track) { return !!track && (track.type === "samtrack" || isPiano(track)); }
+function evKey(e) { return isPiano(currentTrack()) ? e.pitch : e.chan; }
+function setEvKey(e, key) { if (isPiano(currentTrack())) e.pitch = key; else e.chan = key; }
+
+// The Shredder of a track as it plays: the edited one while the Shredder tab has changes
+function shredderOfTrack(track) {
+  if (!track || track.type !== "granslicertrack") return null;
+  return (track.padState && track.padState[0]) || track.pads[0] || null;
+}
+
+function rowLabel(key) {
+  const track = currentTrack();
+  if (!isPiano(track)) return `Pad ${padNumber(key)}`;
+  const slice = key - SLICE_BASE_NOTE;
+  const shredder = shredderOfTrack(track);
+  const inside = shredder && slice >= 0 && slice < shredderSlices(shredder).length;
+  return `${noteName(key)}${inside ? ` · Slice ${slice + 1}` : ""}`;
+}
+
+// Rows from top to bottom. Pitched tracks show their sounding notes plus every note the sequence holds,
+// highest on top, at least one octave.
+function seqRows(track, seq) {
+  if (!isPiano(track)) {
+    const padBySlot = new Map(trackPads(track).filter((p) => p.source || p.filename).map((p) => [p.slot, p]));
+    return PAD_SLOTS.map((slot) => {
+      const pad = padBySlot.get(slot);
+      return {
+        key: slot, number: String(padNumber(slot)), sounds: !!(pad && pad.source), filled: !!pad,
+        name: pad ? (pad.filename || "").split("\\").pop().replace(/\.wav$/i, "") : "empty",
+        title: pad ? pad.filename : "No sample on this pad",
+      };
+    });
+  }
+  const shredder = shredderOfTrack(track);
+  const count = shredder ? shredderSlices(shredder).length : 0;
+  const pitches = (seq ? seq.events : []).map((e) => e.pitch);
+  let low = Math.min(SLICE_BASE_NOTE, ...pitches);
+  let high = Math.max(SLICE_BASE_NOTE + Math.max(1, count) - 1, ...pitches);
+  if (high - low < 11) high = low + 11;
+  high = Math.min(127, high);
+  const rows = [];
+  for (let n = high; n >= low; n--) {
+    const slice = n - SLICE_BASE_NOTE;
+    const inside = shredder && shredder.source && slice >= 0 && slice < count;
+    rows.push({
+      key: n, number: noteName(n), sounds: !!inside, filled: !!inside, black: BLACK_KEYS.has(n % 12),
+      name: inside ? `Slice ${slice + 1}` : "",
+      title: inside ? `Note ${n} (${noteName(n)}) plays slice ${slice + 1}` : `Note ${n} (${noteName(n)}): no slice, silent`,
+    });
+  }
+  return rows;
+}
+
+// Plays the note or pad of a row once, for clicks on the row and new notes
+function auditionRow(key, velocity) {
+  const track = currentTrack();
+  if (isPiano(track)) {
+    const shredder = shredderOfTrack(track);
+    if (!shredder || !shredder.source) return;
+    shredderPlayer.buffer(audioOut.context(), shredder.source)
+      .then(() => seqPlayer.note(track, key, velocity, 0, 0.4))
+      .catch((err) => toast(err.message, true));
+    return;
+  }
+  const pad = trackPads(track).find((p) => p.slot === key);
+  if (pad) seqPlayer.hit(pad, velocity);
+}
+
 function stepGrid(track, seq) {
   const steps = seq ? gridSteps(seq) : 16;
-  const grid = el("div", { class: "seq-grid", style: `grid-template-columns: 270px repeat(${steps}, 26px)` });
-  const padBySlot = new Map(trackPads(track).filter((p) => p.source || p.filename).map((p) => [p.slot, p]));
+  const piano = isPiano(track);
+  const rows = seqRows(track, seq);
+  proj.rows = rows;
+  const grid = el("div", { class: "seq-grid" + (piano ? " piano" : ""), style: `grid-template-columns: 270px repeat(${steps}, 26px)` });
   // Step numbers
   grid.append(el("div", { class: "seq-corner", style: "grid-row:1;grid-column:1" }));
   for (let s = 0; s < steps; s++) {
     grid.append(el("div", { class: "seq-num" + (s % 4 === 0 ? " beat" : ""), style: `grid-row:1;grid-column:${s + 2}` }, s % 4 === 0 ? String(s + 1) : ""));
   }
-  PAD_SLOTS.forEach((slot, r) => {
+  const what = piano ? "note" : "pad";
+  rows.forEach((info, r) => {
     const row = r + 2;
-    const pad = padBySlot.get(slot);
-    const label = pad ? (pad.filename || "").split("\\").pop().replace(/\.wav$/i, "") : "empty";
+    const slot = info.key;
     const audible = isAudible(slot);
-    const led = pad && pad.source
+    const led = info.sounds
       ? el("button", {
         class: "seq-led" + (audible ? "" : " muted"),
         "data-chan": slot,
-        title: audible ? "Lights up when the pad plays. Click to mute it while listening here, Ctrl+click to hear only this pad. Not saved to the card." : "Muted while listening here. Click to hear it again.",
+        title: audible ? `Lights up when the ${what} plays. Click to mute it while listening here, Ctrl+click to hear only this ${what}. Not saved to the card.` : "Muted while listening here. Click to hear it again.",
         onclick: (e) => { e.stopPropagation(); toggleMute(slot, e.ctrlKey || e.metaKey); },
       })
-      : el("span", { class: "seq-led none", title: pad ? "The sample of this pad is missing" : "No sample on this pad" });
-    const euIcon = el("button", { class: "seq-eu", title: "Euclidean rhythm for this pad", onclick: (e) => { e.stopPropagation(); openEuclid(slot); } });
+      : el("span", { class: "seq-led none", title: info.title });
+    const euIcon = el("button", { class: "seq-eu", title: `Euclidean rhythm for this ${what}`, onclick: (e) => { e.stopPropagation(); openEuclid(slot); } });
     euIcon.innerHTML = EUCLID_ICON;
-    const huIcon = el("button", { class: "seq-eu seq-hu", title: "Humanize this pad: vary velocity and timing", onclick: (e) => { e.stopPropagation(); openHumanize(slot); } });
+    const huIcon = el("button", { class: "seq-eu seq-hu", title: `Humanize this ${what}: vary velocity and timing`, onclick: (e) => { e.stopPropagation(); openHumanize(slot); } });
     huIcon.innerHTML = HUMANIZE_ICON;
-    grid.append(el("div", { class: "seq-pad" + (pad ? "" : " empty") + (audible ? "" : " muted") + (proj.euclid && proj.euclid.chan === slot ? " euclid" : "") + (proj.human && proj.human.chan === slot ? " human" : ""), style: `grid-row:${row};grid-column:1`, title: pad ? pad.filename : "No sample on this pad",
+    grid.append(el("div", { class: "seq-pad" + (info.filled ? "" : " empty") + (info.black ? " black" : "") + (audible ? "" : " muted") + (proj.euclid && proj.euclid.chan === slot ? " euclid" : "") + (proj.human && proj.human.chan === slot ? " human" : ""), style: `grid-row:${row};grid-column:1`, title: info.title,
       onclick: () => {
         proj.lane = slot;
-        if (proj.selected && proj.selected.chan !== slot) proj.selected = null;
-        if (pad) seqPlayer.hit(pad, 100);
+        if (proj.selected && evKey(proj.selected) !== slot) proj.selected = null;
+        if (info.sounds) auditionRow(slot, 100);
         renderSequencer();
       },
       oncontextmenu: (e) => { e.preventDefault(); rowMenu(e, slot); } },
       led,
       euIcon,
       huIcon,
-      el("b", {}, String(padNumber(slot))), " ", el("span", { class: "seq-pad-name" }, label)));
+      el("b", {}, info.number), " ", el("span", { class: "seq-pad-name" }, info.name)));
     for (let s = 0; s < steps; s++) {
       grid.append(el("div", {
-        class: "seq-cell" + (Math.floor(s / 4) % 2 ? " odd" : ""),
+        class: "seq-cell" + (Math.floor(s / 4) % 2 ? " odd" : "") + (info.black ? " black" : ""),
         style: `grid-row:${row};grid-column:${s + 2}`,
         onpointerdown: (e) => paint(e, grid, steps),
       }));
@@ -988,7 +1067,7 @@ function stepGrid(track, seq) {
   });
   if (seq) {
     for (const ev of seq.events) {
-      const r = PAD_SLOTS.indexOf(ev.chan);
+      const r = rows.findIndex((row) => row.key === evKey(ev));
       if (r < 0 || ev.step >= steps) continue;
       const span = Math.max(1, Math.min(ev.lencount || 1, steps - ev.step));
       const vel = ev.velocity ?? 100;
@@ -997,13 +1076,18 @@ function stepGrid(track, seq) {
       const node = el("div", {
         class: "seq-ev" + (ev === proj.selected ? " selected" : "") + (ev.prob < 100 ? " prob" : ""),
         style: `grid-row:${r + 2};grid-column:${ev.step + 2} / span ${span};opacity:${0.35 + 0.65 * vel / 127};transform:translateX(${(offTicks / TICKS) * CELL_PITCH}px)` + (width ? `;width:${width}px` : ""),
-        title: `Pad ${padNumber(ev.chan)}, step ${ev.step + 1}, velocity ${vel}, prob ${ev.prob < 100 ? ev.prob + "%" : "always"}, offset ${Math.round(offTicks / OFFSET_UNIT)}, length ${ev.lencount || ev.lentks + " ticks"}. Drag to move.`,
+        title: `${rowLabel(evKey(ev))}, step ${ev.step + 1}, velocity ${vel}, prob ${ev.prob < 100 ? ev.prob + "%" : "always"}, offset ${Math.round(offTicks / OFFSET_UNIT)}, length ${ev.lencount || ev.lentks + " ticks"}. Drag to move, drag the right edge to change the length.`,
       });
-      node.addEventListener("pointerdown", (e) => (e.button === 2 ? paint(e, grid, steps) : dragEvent(e, ev, node, steps, seq)));
+      node.addEventListener("pointerdown", (e) => {
+        if (e.button === 2) { paint(e, grid, steps); return; }
+        const box = node.getBoundingClientRect();
+        if (ev.lencount > 0 && e.clientX > box.right - 7) resizeEvent(e, ev, node, steps, seq);
+        else dragEvent(e, ev, node, steps, seq);
+      });
       grid.append(node);
     }
   }
-  const head = el("div", { class: "seq-playhead", id: "seq-playhead", style: `grid-row:1 / span ${PAD_SLOTS.length + 1};grid-column:2`, hidden: true });
+  const head = el("div", { class: "seq-playhead", id: "seq-playhead", style: `grid-row:1 / span ${rows.length + 1};grid-column:2`, hidden: true });
   grid.append(head);
   grid.addEventListener("contextmenu", (e) => e.preventDefault());
   const nudgeSel = el("select", { title: "Grid for dragging notes sideways" }, NUDGE.map((n, i) => el("option", { value: i }, n.label)));
@@ -1020,7 +1104,9 @@ function stepGrid(track, seq) {
       el("button", { class: "small seq-more", title: "Sequence tools: copy, paste, clear, humanize, quantize", onclick: (e) => seqMenu(e) }, "⋯"),
       el("span", { class: "muted hint-small" }, `Offset ${low / OFFSET_UNIT} to +${high / OFFSET_UNIT} as on the device (10 ticks each, a step has ${TICKS}).` + (seq && seq.snap ? " Snap off allows -48, half a step, as with notes recorded on the device." : ""))),
     el("div", { class: "seq-grid-wrap" }, grid, velocityLane(seq, steps)),
-    el("p", { class: "muted hint-small" }, "Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it. Right-click a pad name for row tools, ⋯ for sequence tools. Space plays and stops. Playback follows step length, velocity, probability, offset and the pad's level, pitch, pan, start and length; swing and choke groups are approximated, effects are heard on the device only."));
+    el("p", { class: "muted hint-small" }, piano
+      ? "Piano roll: one row per note, highest on top; C2 (note 36) plays slice 1, every note up the next slice. Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it in time or to another note, drag its right edge to change its length. Right-click a note name for row tools, ⋯ for sequence tools. Space plays and stops. Playback runs each slice through the grain engine with the Shredder's settings; Launch Gate ends a slice with the note, Trigger and Toggle play it to its end, Poly Mono cuts the slice before. Changes in the Shredder tab are heard while it plays."
+      : "Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it, drag its right edge to change its length. Right-click a pad name for row tools, ⋯ for sequence tools. Space plays and stops. Playback follows step length, velocity, probability, offset and the pad's level, pitch, pan, start and length; swing and choke groups are approximated, effects are heard on the device only."));
 }
 
 // ---------- painting, velocity lane, tools ----------
@@ -1031,8 +1117,9 @@ function cellAt(grid, x, y, steps) {
   const first = grid.querySelector(".seq-cell").getBoundingClientRect();
   const step = Math.floor((x - first.left) / CELL_PITCH);
   const row = Math.floor((y - first.top) / ROW_PITCH);
-  if (x < box.left || step < 0 || step >= steps || row < 0 || row >= PAD_SLOTS.length) return null;
-  return { chan: PAD_SLOTS[row], step };
+  const rows = proj.rows || [];
+  if (x < box.left || step < 0 || step >= steps || row < 0 || row >= rows.length) return null;
+  return { chan: rows[row].key, step };
 }
 
 // Left button paints notes into empty cells, right button removes notes
@@ -1051,7 +1138,7 @@ function paint(down, grid, steps) {
     const key = `${cell.chan}:${cell.step}`;
     if (done.has(key)) return;
     done.add(key);
-    const here = seq.events.filter((ev) => ev.chan === cell.chan && ev.step === cell.step);
+    const here = seq.events.filter((ev) => evKey(ev) === cell.chan && ev.step === cell.step);
     if (erase) {
       if (!here.length) return;
       seq.events = seq.events.filter((ev) => !here.includes(ev));
@@ -1077,17 +1164,18 @@ function paint(down, grid, steps) {
 function laneChan(seq) {
   if (proj.lane != null) return proj.lane;
   const first = seq && seq.events.find(() => true);
-  return first ? first.chan : 8;
+  if (first) return evKey(first);
+  return isPiano(currentTrack()) ? SLICE_BASE_NOTE : 8;
 }
 
 // Velocity of the notes of one pad as bars under the grid; drag to draw
 function velocityLane(seq, steps) {
   const chan = laneChan(seq);
   const lane = el("div", { class: "seq-lane", style: `grid-template-columns: 270px repeat(${steps}, 26px)` },
-    el("div", { class: "seq-lane-label", title: "Click a pad name or a note to show its velocity here" }, el("span", {}, "Velocity"), el("b", {}, `Pad ${padNumber(chan)}`)));
+    el("div", { class: "seq-lane-label", title: "Click a row name or a note to show its velocity here" }, el("span", {}, "Velocity"), el("b", {}, rowLabel(chan))));
   const bars = [];
   for (let s = 0; s < steps; s++) {
-    const evs = seq ? seq.events.filter((e) => e.chan === chan && e.step === s) : [];
+    const evs = seq ? seq.events.filter((e) => evKey(e) === chan && e.step === s) : [];
     const bar = el("i", { style: `height:${evs.length ? ((evs[0].velocity ?? 100) / 127) * 100 : 0}%` });
     bars.push({ bar, evs });
     lane.append(el("div", { class: "seq-lane-cell" + (evs.length ? " has" : ""), title: evs.length ? `Step ${s + 1}: velocity ${evs[0].velocity ?? 100}` : "" }, bar));
@@ -1165,7 +1253,7 @@ function quantize(events) {
 }
 
 // Notes of a pad within the visible steps. Notes beyond a shortened step count stay untouched by the tools.
-function inRow(e, chan, steps) { return e.chan === chan && e.step < steps; }
+function inRow(e, chan, steps) { return evKey(e) === chan && e.step < steps; }
 function visible(events, steps) { return events.filter((e) => e.step < steps); }
 
 function shiftRow(chan, by) {
@@ -1183,12 +1271,16 @@ function rowMenu(ev, chan) {
   const steps = gridSteps(seq);
   const row = () => seq.events.filter((e) => inRow(e, chan, steps));
   showMenu(ev, [
-    { label: `Pad ${padNumber(chan)}: shift left`, run: () => shiftRow(chan, -1) },
+    { label: `${rowLabel(chan)}: shift left`, run: () => shiftRow(chan, -1) },
     { label: "Shift right", run: () => shiftRow(chan, 1) },
     "-",
     { label: "Copy row", run: () => { proj.rowClip = row().map((e) => ({ ...e, extra: { ...e.extra } })); toast("Row copied"); } },
     { label: "Paste row", disabled: !proj.rowClip, run: () => editEvents((s, n) => {
-      s.events = s.events.filter((e) => !inRow(e, chan, n)).concat(proj.rowClip.filter((e) => e.step < n).map((e) => ({ ...e, chan, extra: { ...e.extra } })));
+      s.events = s.events.filter((e) => !inRow(e, chan, n)).concat(proj.rowClip.filter((e) => e.step < n).map((e) => {
+        const copy = { ...e, extra: { ...e.extra } };
+        setEvKey(copy, chan);
+        return copy;
+      }));
     }) },
     { label: "Clear row", run: () => editEvents((s, n) => { s.events = s.events.filter((e) => !inRow(e, chan, n)); }) },
     "-",
@@ -1211,7 +1303,7 @@ function seqMenu(ev) {
     { label: "Clear sequence", run: () => editEvents((s) => { s.events = []; }) },
     { label: "Remove notes beyond the last step", run: () => removeHidden() },
     "-",
-    { label: `Humanize all pads (intensity ${seqPrefs().humanize ?? 5})`, run: () => editEvents((s, steps) => humanize(visible(s.events, steps), s, steps)) },
+    { label: `Humanize all ${isPiano(currentTrack()) ? "notes" : "pads"} (intensity ${seqPrefs().humanize ?? 5})`, run: () => editEvents((s, steps) => humanize(visible(s.events, steps), s, steps)) },
     { label: "Quantize: offsets to 0", run: () => editEvents((s, steps) => quantize(visible(s.events, steps))) },
   ]);
 }
@@ -1242,34 +1334,64 @@ document.addEventListener("keydown", (ev) => {
   if (ev.key !== " " || ev.repeat || document.querySelector("dialog[open]")) return;
   if (["INPUT", "TEXTAREA", "SELECT"].includes(ev.target.tagName)) return;
   if (!document.getElementById("view-projects").classList.contains("active") || !["seq", "pads"].includes(proj.tab) || !proj.data) return;
-  const track = currentTrack();
-  if (!track || track.type !== "samtrack") return;
+  if (!seqEditable(currentTrack())) return;
   ev.preventDefault();
   if (document.activeElement && document.activeElement.blur) document.activeElement.blur();
   seqPlayer.toggle();
 });
 
+// A new note on a row: a pad (chan) on one-shot tracks, a pitch on pitched tracks
+function newEvent(key, step, velocity, lencount = 1) {
+  const ev = { step, chan: 0, offset: 0, strtks: step * TICKS, pitch: 0, lencount, lentks: lencount * TICKS, velocity, prob: 100, type: "note", extra: {} };
+  setEvKey(ev, key);
+  return ev;
+}
+
 function addEvent(chan, step, quiet = false) {
   const seq = currentSeq(true);
   const last = proj.selected;
-  const ev = {
-    step, chan, offset: 0, strtks: step * TICKS, pitch: 0, lencount: 1, lentks: TICKS,
-    velocity: last ? (last.velocity ?? 100) : 100, prob: 100, type: "note", extra: {},
-  };
+  // A pitched note takes the length of the note selected before, so a melody can be drawn in one length
+  const length = isPiano(currentTrack()) && last && last.lencount > 0 ? last.lencount : 1;
+  const ev = newEvent(chan, step, last ? (last.velocity ?? 100) : 100, length);
   seq.events.push(ev);
   proj.selected = ev;
   proj.lane = chan;
   markDirty(seq);
-  const pad = trackPads(currentTrack()).find((p) => p.slot === chan);
-  if (pad && !seqPlayer.playing && !quiet) seqPlayer.hit(pad, ev.velocity);
+  if (!seqPlayer.playing && !quiet) auditionRow(chan, ev.velocity);
   renderSequencer();
+}
+
+// Drag on the right edge of a note: its length in steps
+function resizeEvent(down, ev, node, steps, seq) {
+  down.stopPropagation();
+  down.preventDefault();
+  const startLength = ev.lencount;
+  let changed = false;
+  const move = (e) => {
+    const length = Math.max(1, Math.min(steps - ev.step, startLength + Math.round((e.clientX - down.clientX) / CELL_PITCH)));
+    if (length === ev.lencount) return;
+    ev.lencount = length;
+    ev.lentks = length * TICKS;
+    node.style.gridColumn = `${ev.step + 2} / span ${length}`;
+    changed = true;
+  };
+  const up = () => {
+    window.removeEventListener("pointermove", move);
+    window.removeEventListener("pointerup", up);
+    proj.selected = ev;
+    if (changed) markDirty(seq);
+    renderSequencer();
+  };
+  window.addEventListener("pointermove", move);
+  window.addEventListener("pointerup", up);
 }
 
 function dragEvent(down, ev, node, steps, seq) {
   if (down.button !== 0) return;
   down.stopPropagation();
   const startTicks = ev.strtks;
-  const startRow = PAD_SLOTS.indexOf(ev.chan);
+  const rows = proj.rows || [];
+  const startRow = rows.findIndex((row) => row.key === evKey(ev));
   let moved = false;
   const move = (e) => {
     const dx = e.clientX - down.clientX;
@@ -1279,8 +1401,8 @@ function dragEvent(down, ev, node, steps, seq) {
     const grid = NUDGE[proj.nudge].ticks;
     const delta = Math.round(((dx / CELL_PITCH) * TICKS) / grid) * grid;
     placeEvent(ev, startTicks + delta, steps, seq);
-    const row = Math.max(0, Math.min(PAD_SLOTS.length - 1, startRow + Math.round(dy / ROW_PITCH)));
-    ev.chan = PAD_SLOTS[row];
+    const row = Math.max(0, Math.min(rows.length - 1, startRow + Math.round(dy / ROW_PITCH)));
+    setEvKey(ev, rows[row].key);
     const span = Math.max(1, Math.min(ev.lencount || 1, steps - ev.step));
     node.style.gridRow = String(row + 2);
     node.style.gridColumn = `${ev.step + 2} / span ${span}`;
@@ -1347,7 +1469,7 @@ function applyEuclid() {
   const pattern = euclidPattern(eu.hits, eu.length, eu.rotate);
   for (let s = 0; s < steps; s++) {
     if (!pattern[s % eu.length]) continue;
-    seq.events.push({ step: s, chan: eu.chan, offset: 0, strtks: s * TICKS, pitch: 0, lencount: 1, lentks: TICKS, velocity: eu.velocity, prob: 100, type: "note", extra: {} });
+    seq.events.push(newEvent(eu.chan, s, eu.velocity));
   }
   proj.selected = null;
   markDirty(seq);
@@ -1375,7 +1497,7 @@ const EUCLID_PRESETS = [
   { label: "Cinquillo", hits: 5, length: 8, rotate: 0, title: "5 in 8: x.xx.xx." },
   { label: "Bossa", hits: 5, length: 16, rotate: 0, title: "5 in 16" },
   { label: "7 in 16", hits: 7, length: 16, rotate: 0, title: "7 in 16, a busy syncopated line" },
-  { label: "Clear", hits: 0, length: 16, rotate: 0, title: "No notes on this pad" },
+  { label: "Clear", hits: 0, length: 16, rotate: 0, title: "No notes in this row" },
 ];
 
 function euclidPanel() {
@@ -1405,7 +1527,7 @@ function euclidPanel() {
     }, p.label);
   }));
   return el("div", { class: "seq-euclid" },
-    el("b", {}, `Euclid for pad ${padNumber(eu.chan)}`),
+    el("b", {}, `Euclid for ${rowLabel(eu.chan)}`),
     presets,
     field("Hits", "hits", 0, eu.length, "Number of notes in the pattern"),
     field("Length", "length", 1, Math.min(64, steps), "Steps of the pattern; it repeats over the whole sequence"),
@@ -1460,9 +1582,9 @@ function humanizePanel() {
   slider.addEventListener("input", () => { shown.textContent = slider.value; });
   slider.addEventListener("change", () => { setSeqPref({ humanize: Number(slider.value) }); applyHumanize(); });
   return el("div", { class: "seq-euclid seq-human" },
-    el("b", {}, `Humanize pad ${padNumber(h.chan)}`),
+    el("b", {}, `Humanize ${rowLabel(h.chan)}`),
     el("label", { title: `Velocity varies by up to +-${Math.round(2.4 * amount)}, timing by up to +-${amount} offset units` }, "Intensity ", slider, shown),
-    el("span", { class: "muted hint-small" }, h.before.length ? `${h.before.length} notes` : "This pad has no notes"),
+    el("span", { class: "muted hint-small" }, h.before.length ? `${h.before.length} notes` : "This row has no notes"),
     el("button", { class: "small", disabled: !h.before.length, onclick: applyHumanize, title: "New random variation from the original notes" }, h.touched ? "Again" : "Apply"),
     el("button", { class: "small", onclick: () => closeHumanize(false), title: "Bring back the notes as they were" }, "Cancel"),
     el("button", { class: "small primary", onclick: () => closeHumanize(true) }, "Done"));
@@ -1476,7 +1598,7 @@ function clickEvent(ev) {
     markDirty(seq);
   } else {
     proj.selected = ev;
-    proj.lane = ev.chan;
+    proj.lane = evKey(ev);
   }
   renderSequencer();
 }
@@ -1497,8 +1619,9 @@ function eventInspector(track, seq) {
     return el("label", { title }, label + " ", input);
   };
   return el("div", { class: "seq-inspector" },
-    el("b", {}, `Pad ${padNumber(ev.chan)}, step ${ev.step + 1}`),
-    num("Velocity", ev.velocity ?? 100, 1, 127, "How hard the pad plays, 1 to 127", (v) => { ev.velocity = v; }, 100),
+    el("b", {}, `${rowLabel(evKey(ev))}, step ${ev.step + 1}`),
+    isPiano(track) ? num("Note", ev.pitch, 0, 127, "MIDI note, 36 (C2) is slice 1", (v) => { ev.pitch = v; }, ev.pitch) : null,
+    num("Velocity", ev.velocity ?? 100, 1, 127, "How hard the note plays, 1 to 127", (v) => { ev.velocity = v; }, 100),
     num("Prob %", ev.prob, 1, 100, "Probability that the note plays each time, 100 is Always", (v) => { ev.prob = v; }, 100),
     num("Offset", Math.round((ev.strtks - ev.step * TICKS) / OFFSET_UNIT), offsetLimits(seq)[0] / OFFSET_UNIT, offsetLimits(seq)[1] / OFFSET_UNIT, "Offset as the device shows it: -47 to +47, each unit is 10 ticks and a step has 960 ticks. With Snap off down to -48 (half a step).", (v) => {
       placeEvent(ev, ev.step * TICKS + v * OFFSET_UNIT, gridSteps(seq), seq);
@@ -1622,8 +1745,11 @@ const seqPlayer = {
     const delay = Math.max(0, (when - audioOut.context().currentTime) * 1000);
     setTimeout(() => {
       const led = document.querySelector(`.seq-led[data-chan="${chan}"]`);
-      // In the Pads tab the pad itself lights up
-      const pad = proj.padsOpen ? document.getElementById("pads").children[chan] : null;
+      // In the Pads tab the pad itself lights up, in the Shredder tab the slice of the note
+      const grid = proj.padsOpen ? document.getElementById("pads") : null;
+      const pad = !grid ? null : isPiano(currentTrack())
+        ? grid.querySelector(`.slice[data-index="${chan - SLICE_BASE_NOTE}"]`)
+        : grid.children[chan];
       for (const [node, ms] of [[led, 90], [pad, 120]]) {
         if (!node) continue;
         node.classList.add("on");
@@ -1640,7 +1766,10 @@ const seqPlayer = {
     const node = ctx.createBufferSource();
     node.buffer = buffer;
     node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
-    fxEngine.connectVoice(ctx, node, p, velocity / 127, projectFxContext(currentTrack()), when);
+    // The pad as edited in the Pads tab right now, so an edit is heard on a note that already sounds
+    const track = currentTrack();
+    const live = () => (track && track.padState && track.padState[pad.slot] ? track.padState[pad.slot].params : null);
+    const fx = fxEngine.connectVoice(ctx, node, p, velocity / 127, projectFxContext(track), when, live);
     // A pad in a choke group cuts the other pads of its group
     const group = p.chokegrp || 0;
     if (group) {
@@ -1649,7 +1778,21 @@ const seqPlayer = {
     node.start(when);
     const entry = { node, group, slot: pad.slot };
     this.voices.push(entry);
-    node.onended = () => { this.voices = this.voices.filter((v) => v !== entry); };
+    node.onended = () => { fx.dispose(); this.voices = this.voices.filter((v) => v !== entry); };
+  },
+
+  // A note of a pitched track. Shredder: note 36 plays slice 1; gate is how long the note is held in seconds
+  note(track, pitch, velocity, when, gate) {
+    const pad = shredderOfTrack(track);
+    if (!pad || !pad.source) return;
+    const index = pitch - SLICE_BASE_NOTE;
+    if (index < 0 || index >= shredderSlices(pad).length) return;
+    const ctx = audioOut.context();
+    const buffer = shredderPlayer.cached(ctx, pad.source);
+    if (!buffer) { shredderPlayer.buffer(ctx, pad.source).catch(() => {}); return; }
+    const at = Math.max(when, ctx.currentTime);
+    this.flash(pitch, at);
+    shredderPlayer.startVoice(pad, buffer, index, at, { velocity: velocity / 127, fxInfo: projectFxContext(track), gate });
   },
 
   async hit(pad, velocity) {
@@ -1662,10 +1805,15 @@ const seqPlayer = {
   async toggle() {
     if (this.playing) { this.stop(); renderSequencer(); return; }
     const track = currentTrack();
-    if (!track || track.type !== "samtrack") return;
+    if (!seqEditable(track)) return;
     stopAll();
     try {
-      await Promise.all(trackPads(track).filter((p) => p.source).map((p) => this.buffer(p)));
+      if (isPiano(track)) {
+        const shredder = shredderOfTrack(track);
+        if (shredder && shredder.source) await shredderPlayer.buffer(audioOut.context(), shredder.source);
+      } else {
+        await Promise.all(trackPads(track).filter((p) => p.source).map((p) => this.buffer(p)));
+      }
     } catch (err) { toast(err.message, true); return; }
     this.playing = true;
     this.restart();
@@ -1695,6 +1843,7 @@ const seqPlayer = {
     const steps = seq ? gridSteps(seq) : 16;
     const loopDur = seq ? (60 / proj.tempo) * loopTiming(seq).loopQuarters : steps * stepDur;
     const swingDelay = (proj.swing / 50 - 1) * stepDur;
+    const piano = isPiano(track);
     const pads = new Map(trackPads(track).filter((p) => p.source).map((p) => [p.slot, p]));
     const events = (seq ? seq.events : []).filter((e) => e.step < steps);
     while (this.until < horizon) {
@@ -1709,6 +1858,11 @@ const seqPlayer = {
         for (const e of events) {
           const t = this.loopStart + (e.strtks / TICKS) * stepDur + (e.step % 2 ? swingDelay : 0);
           if (t < this.until || t >= windowEnd) continue;
+          if (piano) {
+            if (!isAudible(e.pitch) || Math.random() * 100 >= e.prob) continue;
+            this.note(track, e.pitch, e.velocity ?? 100, t, ((e.lencount > 0 ? e.lencount * TICKS : e.lentks) / TICKS) * stepDur);
+            continue;
+          }
           const pad = pads.get(e.chan);
           if (!pad || !isAudible(e.chan) || Math.random() * 100 >= e.prob) continue;
           const buffer = this.buffers.get(`${pad.source}|${pad.start}|${pad.length}|${pad.params.reverse ? 1 : 0}`);
@@ -1753,6 +1907,7 @@ const seqPlayer = {
     cancelAnimationFrame(this.raf);
     for (const v of this.voices) { try { v.node.stop(); } catch (_) { /* ended */ } }
     this.voices = [];
+    shredderPlayer.stopSequencer();
     const head = document.getElementById("seq-playhead");
     if (head) head.hidden = true;
   },

@@ -332,7 +332,7 @@ function stopAll() {
   stop();
   wavePlayer.stop();
   padPreview.stop();
-  shredderPlayer.stop();
+  shredderPlayer.stopAll();
   if (groupPreview.index != null) { groupPreview.stop(); renderLoopGroups(); }
   if (seqPlayer.playing) { seqPlayer.stop(); renderSequencer(); }
   fxEngine.silence();
@@ -1216,8 +1216,25 @@ function selectedPads() {
 // A value set in the pad editor goes to every selected pad
 function setPadParam(pad, key, value) {
   pad.params[key] = value;
-  if (pad !== state.pads[state.selectedPad]) return;
-  for (const other of selectedPads().slice(1)) other.params = { ...defaultPadParams(), ...(other.params || {}), [key]: value };
+  if (pad === state.pads[state.selectedPad]) {
+    for (const other of selectedPads().slice(1)) other.params = { ...defaultPadParams(), ...(other.params || {}), [key]: value };
+  }
+  // Every edit is heard right away on whatever sounds: pad preview, loop groups, sequencer, Shredder slices
+  fxRefreshVoices();
+}
+
+// What only a new start of the pad preview can follow: the part of the file it plays and how
+function previewShape(pad) {
+  const p = pad.params || {};
+  return JSON.stringify([pad.source, pad.start ?? null, pad.length ?? null, p.reverse || 0, p.loopmode ?? null]);
+}
+
+// Called after edits: a pad preview whose file window changed starts again with the new one
+function previewFollowEdits() {
+  const pad = padPreview.pad;
+  if (!pad || !padPreview.node || padPreview.shape === previewShape(pad)) return;
+  padPreview.stop();
+  previewPad(pad);
 }
 
 // Pad type of the pad grid: the project's Pads tab edits the type of its track, the builder its own type
@@ -1310,6 +1327,7 @@ function wavTab(pad, slot) {
       pad.start = view.region.start;
       pad.length = view.region.end - view.region.start;
       syncInputs();
+      fxRefreshVoices();
     },
   });
   const syncInputs = () => {
@@ -1326,6 +1344,7 @@ function wavTab(pad, slot) {
     view.region = { start: pad.start, end: pad.start + pad.length };
     view.draw();
     syncInputs();
+    fxRefreshVoices();
   };
   startInput.addEventListener("change", () => {
     const start = view.snapFrame(Number(startInput.value));
@@ -1752,8 +1771,9 @@ async function previewPad(pad) {
   // A loop pad with Loop on repeats like on the device
   node.loop = audioOut.loop || (padKind() === "loop" && p.loopmode === 1);
   const when = ctx.currentTime;
-  fxEngine.connectVoice(ctx, node, p, 1, padFxContext(), when);
-  node.onended = () => { if (padPreview.node === node) { padPreview.node = null; padPreview.pad = null; } markPlaying(); markPadsPlaying(); };
+  const voice = fxEngine.connectVoice(ctx, node, p, 1, padFxContext(), when, () => pad.params);
+  padPreview.shape = previewShape(pad);
+  node.onended = () => { voice.dispose(); if (padPreview.node === node) { padPreview.node = null; padPreview.pad = null; } markPlaying(); markPadsPlaying(); };
   padPreview.node = node;
   padPreview.pad = pad;
   node.start(when);
@@ -1999,7 +2019,7 @@ function renderPadEditor() {
 }
 
 const SHREDDER_HINTS = {
-  Sound: "Level, pitch, pan, filter and drive apply to every slice. Poly sets how many slices play at once. ▶ plays the selected slice through the grain engine with these settings, the envelope and the sends (FX button and top bar for delay and reverb; modelled on recordings of the device).",
+  Sound: "Level, pitch, pan, filter and drive apply to every slice. Poly sets how many slices play at once. A Shredder has no Delay and Reverb of its own, as on the device: it reaches the master effects only through the track sends of the project mixer. ▶ plays the selected slice through the grain engine with these settings and the envelope; in a project also with the track's level and sends (FX button, top bar; modelled on recordings of the device).",
   Grain: "Grain Size, Density, Jitter, Detune and Window follow measurements of the device: grains last 20 ms to 2 s, start 2 s to 6.6 ms apart, each under a smooth window, at most 16 at once. Window reaches up to ±19 s at 100 %, much further than the manual says. Speed moves the play position through the slice, 0 % stands still. Beat Sync and Sync Rate are not on the screens of the device, it plays them: the grains then start on the tempo instead of Density.",
   "Env/LFO": "Times and curve shapes of the envelope are measured on the device. ▶ plays attack, decay and sustain; release and LFO are heard on the device only.",
 };
@@ -2157,7 +2177,7 @@ function loopWavTab(pad, slot) {
     info.textContent = `${view.frames} frames, ${fmtTime(view.frames, rate)}`;
   }).catch((err) => { info.textContent = err.message; info.className = "err"; });
   const loop = el("input", { type: "checkbox", checked: (pad.params.loopmode ?? 1) === 1,
-    onchange: (ev) => { pad.params.loopmode = ev.target.checked ? 1 : 0; } });
+    onchange: (ev) => { pad.params.loopmode = ev.target.checked ? 1 : 0; fxRefreshVoices(); } });
   return [
     el("div", { class: "wav-tools" },
       el("button", { class: "small", onclick: () => {
@@ -2231,7 +2251,8 @@ async function previewLoopGroup(index, group) {
     node.buffer = buffer;
     node.loop = (p.loopmode ?? 1) === 1;
     node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
-    fxEngine.connectVoice(ctx, node, p, 1, fxInfo, when);
+    const voice = fxEngine.connectVoice(ctx, node, p, 1, fxInfo, when, () => pad.params);
+    node.onended = () => voice.dispose();
     node.start(when);
     groupPreview.nodes.push(node);
   });

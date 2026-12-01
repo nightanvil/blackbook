@@ -105,8 +105,10 @@ LOOP_PARAMS: list[Param] = [
 # Shredder: the Grain view of the device has two rows, Main and Effects. Beat Sync and Sync Rate are not on the
 # device's screens; the device plays them (measured), Sync Rate then sets the grain interval instead of Density.
 # Play Thru and Scroll sit on the WAV view.
+# The Sound pages of a Shredder have no Delay and Reverb; it reaches the master effects through the track sends
+# of the mixer only. fx1send and fx2send stay in the file as the device writes them.
 SHREDDER_PARAMS: list[Param] = [
-    *SOUND,
+    *(p for p in SOUND if p.section != "Sends"),
     Param("polymodeslice", "Poly", "Sound", "choice", options=["Mono", "Poly 2"], section="Voice"),
     Param("gransgrainsize", "Grain Size", "Grain", "number", section="Main"),
     Param("gransgraindensity", "Density", "Grain", "number", when=("gransgrainbeatsync", 0), section="Main"),
