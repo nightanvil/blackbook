@@ -4,7 +4,7 @@
 // range, playback window and loop points. In the builder and the project's Multisample tab the track is held
 // as pad 0 of the pad grid with `zones`, like the Shredder. The pad grid shows the zone map instead of pads.
 
-const MULTISAMPLE_TABS = ["Sound", "Setup", "Env/LFO", "Zone"];
+const MULTISAMPLE_TABS = ["Sound", "Setup", "Env/LFO", "WAV"];
 // Voices per Poly setting: Mono, Poly 2, Poly 4, Poly 6, Poly 8, Poly X
 const MULTISAMPLE_POLY = [1, 2, 4, 6, 8, Infinity];
 // Name of a recorded set: <set>-NNN-VVV.wav, note and velocity with three digits
@@ -226,7 +226,7 @@ function renderMultisampleEditor(panel) {
   pad.params = { ...defaultPadParams(), ...(pad.params || {}) };
   const tab = MULTISAMPLE_TABS.includes(state.padTab) ? state.padTab : "Sound";
   let content;
-  if (tab === "Zone") {
+  if (tab === "WAV") {
     content = zoneTab(pad, selectedZone(pad));
   } else {
     const visible = padParamsList().filter((p) => p.group === tab && (!p.when || (pad.params[p.when[0]] ?? 0) === p.when[1]));
