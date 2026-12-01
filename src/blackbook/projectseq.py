@@ -519,6 +519,25 @@ class PatchLoad:
     samples: int
 
 
+def unload_track(project_text: str, index: int) -> str:
+    """Remove an instrument track from the project; its slot is empty afterwards, as in projects with fewer tracks."""
+    for i, m in enumerate(TRACK_RE.finditer(project_text)):
+        if i != index:
+            continue
+        if m.group("type") == "mastrack":
+            raise SequenceError("the master track cannot be removed")
+        start = project_text.rfind("\n", 0, m.start()) + 1
+        if project_text[start:m.start()].strip():
+            start = m.start()
+        end = m.end()
+        if project_text[end:end + 2] == "\r\n":
+            end += 2
+        elif project_text[end:end + 1] == "\n":
+            end += 1
+        return project_text[:start] + project_text[end:]
+    raise SequenceError("no such track")
+
+
 def load_patch(project_text: str, index: int | None, position: int, patch_text: str, reference) -> PatchLoad:
     """Put the instrument of a patch into the track with the given index, or a new track at position.
 

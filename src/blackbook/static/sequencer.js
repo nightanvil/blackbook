@@ -726,6 +726,44 @@ async function choosePatch(index, position) {
   } catch (err) { toast(err.message, true); }
 }
 
+async function clearTrackSequences(index) {
+  const track = proj.data.tracks[index];
+  const used = track.sequences.filter((s) => s.events.length);
+  if (!used.length) return;
+  if (!(await confirmDialog("Clear all sequences?", `Removes the notes of ${used.length} sequence${used.length > 1 ? "s" : ""} of track ${track.position + 1}${track.name ? " (" + track.name + ")" : ""}. Names, step length, step count and quant stay. Nothing is written before Save to card; undo works.`, "Clear sequences"))) return;
+  if (seqPlayer.playing && !seqPlayer.project) seqPlayer.stop();
+  for (const s of used) { s.events = []; s.changed = true; }
+  if (proj.track === index) { selectOnly(null); Object.assign(proj, { euclid: null, human: null }); }
+  markDirty();
+  renderTracks();
+  if (proj.tab === "seq") renderSequencer();
+}
+
+async function unloadTrack(index, position) {
+  if (isDirty()) {
+    await showMessage("Save first", "This project has unsaved changes. Save them to the card or discard them before you unload a patch.");
+    return;
+  }
+  const track = proj.data.tracks[index];
+  const answer = await showMessage(`Unload track ${position + 1}?`,
+    `The patch ${track.name || ""} and all sequences of track ${position + 1} are removed from the project; the slot is empty afterwards and + Add patch fills it again. The patch in Patches and the samples on the card stay. Save the track as a user patch first to keep its sounds and sequences.\n\nA snapshot is taken before and after, if the backup is set up. Load the project again on the blackbox afterwards.`,
+    [{ label: "Cancel", value: null }, { label: "Save patch ...", value: "save" }, { label: "Unload", value: "unload", primary: true }]);
+  if (!answer) return;
+  if (answer === "save") {
+    if (!(await savePatch(index))) return;
+    if (!(await confirmDialog(`Unload track ${position + 1}?`, "The track was saved as a patch. Unload it from the project now?", "Unload"))) return;
+  }
+  seqPlayer.stop();
+  try {
+    await api("POST", "/api/project/unload-track", { name: proj.name, index: track.index });
+    toast(`Track ${position + 1} unloaded`);
+    proj.dirty = false;
+    proj.data = null;
+    await showProject(proj.name);
+    loadProjects();
+  } catch (err) { toast(err.message, true); }
+}
+
 function renderTracks() {
   const wrap = document.getElementById("proj-tracks");
   if (!wrap) return;
@@ -763,7 +801,9 @@ function renderTracks() {
         el("label", { title: "MIDI channel the track sends on (MIDI OutCh)" }, "MIDI Out", outSel)),
       el("div", { class: "bb-actions" },
         el("button", { class: "bb-change", title: "Load another patch into this track, as Change Patch on the device", onclick: (e) => { e.stopPropagation(); choosePatch(i, pos); } }, "Change patch"),
-        el("button", { class: "bb-change", title: "Save this track as a user patch, as Save Patch on the device: sound, pads and sequences, the samples are copied into the patch folder", onclick: (e) => { e.stopPropagation(); savePatch(i); } }, "Save patch")),
+        el("button", { class: "bb-change", title: "Save this track as a user patch, as Save Patch on the device: sound, pads and sequences, the samples are copied into the patch folder", onclick: (e) => { e.stopPropagation(); savePatch(i); } }, "Save patch"),
+        el("button", { class: "bb-change", disabled: !used, title: "Remove the notes of all eight sequences of this track; written with Save to card, undo works", onclick: (e) => { e.stopPropagation(); clearTrackSequences(i); } }, "Clear seqs"),
+        el("button", { class: "bb-change", title: "Remove the patch and its sequences from this track; the slot is empty afterwards", onclick: (e) => { e.stopPropagation(); unloadTrack(i, pos); } }, "Unload")),
       el("div", { class: "bb-foot" }, `Samples: ${t.samples}`, el("span", {}, `Seq: ${used}/8`)));
   });
   fill(wrap,
@@ -1180,9 +1220,7 @@ function stepGrid(track, seq) {
   proj.rows = rows;
   const grid = el("div", { class: "seq-grid" + (piano ? " piano" : ""), style: `grid-template-columns: 270px repeat(${steps}, 26px)` });
   // Step numbers
-  grid.append(el("div", { class: "seq-corner", style: "grid-row:1;grid-column:1" },
-    el("button", { class: "seq-shift", title: "Move all notes of this sequence 1 offset (10 ticks) earlier", onclick: () => shiftAll(-OFFSET_UNIT) }, "<"),
-    el("button", { class: "seq-shift", title: "Move all notes of this sequence 1 offset (10 ticks) later", onclick: () => shiftAll(OFFSET_UNIT) }, ">")));
+  grid.append(el("div", { class: "seq-corner", style: "grid-row:1;grid-column:1" }));
   for (let s = 0; s < steps; s++) {
     grid.append(el("div", { class: "seq-num" + (s % 4 === 0 ? " beat" : ""), style: `grid-row:1;grid-column:${s + 2}` }, s % 4 === 0 ? String(s + 1) : ""));
   }
@@ -1217,7 +1255,10 @@ function stepGrid(track, seq) {
       // Piano roll: the note name on a key, white or black as on a keyboard, the slice name after it
       piano ? el("span", { class: "seq-key" + (info.black ? " black" : "") }, info.number) : el("b", {}, info.number),
       piano ? null : " ",
-      el("span", { class: "seq-pad-name" }, info.name)));
+      el("span", { class: "seq-pad-name" }, info.name),
+      el("span", { class: "seq-nudge" },
+        el("button", { title: `Move the notes of this ${what} 1 offset (10 ticks) earlier`, onclick: (e) => { e.stopPropagation(); shiftRowOffset(slot, -OFFSET_UNIT); } }, "<"),
+        el("button", { title: `Move the notes of this ${what} 1 offset (10 ticks) later`, onclick: (e) => { e.stopPropagation(); shiftRowOffset(slot, OFFSET_UNIT); } }, ">"))));
     for (let s = 0; s < steps; s++) {
       grid.append(el("div", {
         class: "seq-cell" + (Math.floor(s / 4) % 2 ? " odd" : "") + (info.black ? " black" : ""),
@@ -1267,8 +1308,8 @@ function stepGrid(track, seq) {
       el("span", { class: "muted hint-small" }, `Offset ${low / OFFSET_UNIT} to +${high / OFFSET_UNIT} as on the device (10 ticks each, a step has ${TICKS}).` + (seq && seq.snap ? " Snap off allows -48, half a step, as with notes recorded on the device." : ""))),
     el("div", { class: "seq-grid-wrap" }, grid, velocityLane(seq, steps)),
     el("p", { class: "muted hint-small" }, piano
-      ? "Piano roll: one row per note, highest on top; C2 (note 36) plays slice 1, every note up the next slice. Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it in time or to another note, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > move all notes by one offset. Right-click a note name for row tools, ⋯ for sequence tools. Space plays and stops. Playback runs each slice through the grain engine with the Shredder's settings; Launch Gate ends a slice with the note, Trigger and Toggle play it to its end, Poly Mono cuts the slice before. Changes in the Shredder tab are heard while it plays."
-      : "Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > move all notes by one offset. Right-click a pad name for row tools, ⋯ for sequence tools. Space plays and stops. Playback follows step length, velocity, probability, offset and the pad's level, pitch, pan, start and length; swing and choke groups are approximated, effects are heard on the device only."));
+      ? "Piano roll: one row per note, highest on top; C2 (note 36) plays slice 1, every note up the next slice. Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it in time or to another note, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > after a row name move the notes of that row by one offset. Right-click a note name for row tools, ⋯ for sequence tools. Space plays and stops. Playback runs each slice through the grain engine with the Shredder's settings; Launch Gate ends a slice with the note, Trigger and Toggle play it to its end, Poly Mono cuts the slice before. Changes in the Shredder tab are heard while it plays."
+      : "Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > after a row name move the notes of that row by one offset. Right-click a pad name for row tools, ⋯ for sequence tools. Space plays and stops. Playback follows step length, velocity, probability, offset and the pad's level, pitch, pan, start and length; swing and choke groups are approximated, effects are heard on the device only."));
 }
 
 // ---------- painting, velocity lane, tools ----------
@@ -1673,10 +1714,11 @@ function moveEvents(events, delta) {
   return true;
 }
 
-function shiftAll(delta) {
+function shiftRowOffset(key, delta) {
   const seq = currentSeq();
   if (!seq) return;
-  moveEvents(visible(seq.events, gridSteps(seq)), delta);
+  const steps = gridSteps(seq);
+  moveEvents(seq.events.filter((e) => inRow(e, key, steps)), delta);
 }
 
 function removeSelected() {
@@ -2165,7 +2207,7 @@ const seqPlayer = {
   },
 
   // The LED of the pad lights up when its note sounds
-  flash(chan, when) {
+  flash(chan, when, seconds = 0) {
     const delay = Math.max(0, (when - audioOut.context().currentTime) * 1000);
     setTimeout(() => {
       const led = document.querySelector(`.seq-led[data-chan="${chan}"]`);
@@ -2174,7 +2216,7 @@ const seqPlayer = {
       const pad = !grid ? null : isPiano(currentTrack())
         ? grid.querySelector(`.slice[data-index="${chan - SLICE_BASE_NOTE}"]`)
         : grid.children[chan];
-      for (const [node, ms] of [[led, 90], [pad, 120]]) {
+      for (const [node, ms] of [[led, 90], [pad, Math.max(120, seconds * 1000)]]) {
         if (!node) continue;
         node.classList.add("on");
         clearTimeout(node.offTimer);
@@ -2214,7 +2256,7 @@ const seqPlayer = {
     const buffer = shredderPlayer.cached(ctx, pad.source);
     if (!buffer) { shredderPlayer.buffer(ctx, pad.source).catch(() => {}); return; }
     const at = Math.max(when, ctx.currentTime);
-    if (track === currentTrack()) this.flash(pitch, at);
+    if (track === currentTrack()) this.flash(pitch, at, gate || 0);
     shredderPlayer.startVoice(pad, buffer, index, at, { velocity: velocity / 127, fxInfo: projectFxContext(track), gate });
   },
 

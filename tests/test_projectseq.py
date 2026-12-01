@@ -121,6 +121,15 @@ def test_snap_off_counts_ticks_per_quarter() -> None:
     assert '<seqevent step="3" chan="8" type="note" strtks="3600" pitch="0" lencount="0" lentks="240"/>' in new
 
 
+def test_unload_track() -> None:
+    text = PROJECT.lstrip("\ufeff")
+    new = projectseq.unload_track(text, 0)
+    assert "samtrack" not in new and new.count("<track") == 1
+    assert new.startswith('<document>\r\n    <session version="2">\r\n        <track type="mastrack">')
+    with pytest.raises(projectseq.SequenceError):
+        projectseq.unload_track(text, 1)
+
+
 def test_master_fx_and_mixer() -> None:
     text = PROJECT.lstrip("﻿")
     change = projectseq.TrackChange(0, mix={"trkgain": -3000, "trkfx1send": 250})
