@@ -841,9 +841,11 @@ input[type="number"]:focus { cursor: text; }
 .loop-groups { flex-basis: 100%; max-width: 980px; margin-top: 6px; }
 .loop-groups .label { margin: 0 0 4px; }
 .loop-groups-row { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); gap: 6px; }
-.loop-groups-row button { min-width: 0; height: 40px; padding: 3px 6px; font-size: 12px; line-height: 1.25; text-align: left; overflow: hidden; overflow-wrap: anywhere;
-  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.loop-groups-row button b { color: var(--muted); font-weight: 600; margin-right: 2px; }
-.loop-groups-row button.active b { color: inherit; }
+/* Each group button in two parts: the number on the left, the name in one line, cut with an ellipsis */
+.loop-groups-row button { min-width: 0; height: 30px; padding: 0; font-size: 12px; display: flex; align-items: stretch; overflow: hidden; text-align: left; }
+.loop-groups-row .lg-num { flex: none; width: 24px; display: flex; align-items: center; justify-content: center; font-weight: 600; color: var(--muted);
+  border-right: 1px solid var(--line); background: color-mix(in srgb, var(--panel-3) 60%, transparent); }
+.loop-groups-row .lg-name { flex: 1; min-width: 0; padding: 0 7px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 28px; }
+.loop-groups-row button.active .lg-num { color: inherit; border-right-color: color-mix(in srgb, var(--track-ink, #000) 35%, transparent); background: color-mix(in srgb, #000 15%, transparent); }
 .loop-groups-row button.empty { color: var(--muted); }
 .loop-groups-row button.active { background: var(--track, var(--accent)); color: var(--track-ink, var(--accent-ink)); border-color: var(--track, var(--accent)); }

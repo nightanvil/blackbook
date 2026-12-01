@@ -872,7 +872,7 @@ function groupTabs(track) {
       disabled: !slots.length,
       title: slots.length ? `Loop group ${index + 1}${group.name ? ": " + group.name : ""}. Switches on the loops of the group: pads ${slots.map(padNumber).join(", ")}; all other loops switch off` : "Empty loop group",
       onclick: () => setLoopBank(track, slots.filter((s) => trackPads(track).some((p) => p.slot === s && p.source))),
-    }, el("b", {}, String(index + 1)), " ", group && group.name ? shortLoopName(group.name).replace(/_/g, "_\u200b") : (slots.length ? "" : "empty"));
+    }, el("b", { class: "lg-num" }, String(index + 1)), el("span", { class: "lg-name" }, group && group.name ? shortLoopName(group.name) : (slots.length ? "" : "empty")));
   })));
 }
 
