@@ -1624,7 +1624,8 @@ async function openAudioEditor(source, target) {
 // ---------- pad preview and graphics ----------
 
 // Preview of what can be reproduced close to the device: level, pitch, pan, reverse, start and length,
-// filter, resonance and overdrive, and the delay and reverb sends through fxEngine. Envelope and LFO are left out.
+// filter, resonance, overdrive, attack, decay and sustain, and the delay and reverb sends through fxEngine.
+// Release and LFO are left out.
 // token: every new request wins, a slow load of an earlier pad is dropped when it arrives
 const padPreview = {
   ctx: null,
@@ -1734,17 +1735,16 @@ async function previewPad(pad) {
   node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
   // A loop pad with Loop on repeats like on the device
   node.loop = audioOut.loop || (padKind() === "loop" && p.loopmode === 1);
-  fxEngine.connectVoice(ctx, node, p, 1, padFxContext());
+  const when = ctx.currentTime;
+  fxEngine.connectVoice(ctx, node, p, 1, padFxContext(), when);
   node.onended = () => { if (padPreview.node === node) { padPreview.node = null; padPreview.pad = null; } markPlaying(); markPadsPlaying(); };
   padPreview.node = node;
   padPreview.pad = pad;
-  node.start();
+  node.start(when);
   markPlaying();
   markPadsPlaying();
 }
 
-// Envelope times at 100 % from the device manual: attack about 9 s, decay and release about 38 s
-const ENV_MAX_SECONDS = { envattack: 9, envdecay: 38, envrel: 38 };
 const SVG_NS = "http://www.w3.org/2000/svg";
 
 function svgEl(tag, attrs) {
@@ -1753,7 +1753,7 @@ function svgEl(tag, attrs) {
   return node;
 }
 
-function envSeconds(params, key) { return ((params[key] ?? 0) / 1000) * ENV_MAX_SECONDS[key]; }
+function envSeconds(params, key) { return fxEnvelopeSeconds(key, params[key]); }
 
 function fmtSec(s) { return s < 1 ? `${Math.round(s * 1000)} ms` : `${s.toFixed(s < 10 ? 2 : 1)} s`; }
 
@@ -1768,9 +1768,16 @@ function drawEnvelope(svg, params) {
   const x = (u) => (u / total) * w;
   const y = (level) => bottom - level * (bottom - top);
   const xa = x(part(a)), xd = xa + x(part(d)), xs = xd + x(hold), xr = xs + x(part(r));
+  // Curve shapes of the device: attack bends towards full level, decay and release fall along fixed curves
+  const n = 48;
+  const points = [`0,${y(0)}`];
+  for (let i = 1; i <= n; i++) points.push(`${(xa * i) / n},${y(a > 0 ? fxAttackLevel(i / n) : 1)}`);
+  for (let i = 1; i <= n; i++) points.push(`${xa + ((xd - xa) * i) / n},${y(sus + (1 - sus) * fxFallLevel(i / n))}`);
+  points.push(`${xs},${y(sus)}`);
+  for (let i = 1; i <= n; i++) points.push(`${xs + ((xr - xs) * i) / n},${y(sus * fxFallLevel(i / n))}`);
   svg.replaceChildren(
     svgEl("line", { x1: 0, y1: bottom, x2: w, y2: bottom, class: "gaxis" }),
-    svgEl("polyline", { points: `0,${y(0)} ${xa},${y(1)} ${xd},${y(sus)} ${xs},${y(sus)} ${xr},${y(0)}`, class: "gline" }));
+    svgEl("polyline", { points: points.join(" "), class: "gline" }));
   return `Attack ${fmtSec(a)} · Decay ${fmtSec(d)} · Sustain ${Math.round(sus * 100)} % · Release ${fmtSec(r)}`;
 }
 
@@ -1927,11 +1934,11 @@ function renderPadEditor() {
     content = [padControls(pad, visible)];
     if (tab === "Setup" && isLoop) content.push(beatHelper(pad, slot));
     if (tab === "Sound" && isLoop) {
-      content.push(el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, "▶ plays the loop at its own tempo with level, pitch, pan, filter, resonance, overdrive, delay and reverb (FX button, top bar for delay and reverb; all modelled on recordings of the device). Time-stretching to the project tempo is heard on the device only."));
+      content.push(el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, "▶ plays the loop at its own tempo with level, pitch, pan, filter, resonance, overdrive, envelope, delay and reverb (FX button, top bar for delay and reverb; all modelled on recordings of the device). Time-stretching to the project tempo is heard on the device only."));
     } else if (tab !== "Setup") {
-      content.push(el("p", { class: "muted hint-small", title: tab === "Env/LFO" ? "" : FX_APPROX_NOTE }, tab === "Env/LFO"
-        ? "The envelope curve is an approximation: times follow the device manual (attack up to about 9 s, decay and release up to about 38 s), the exact curve shape is unknown. Envelope and LFO are heard on the device only."
-        : "▶ plays the pad with level, pitch, pan, reverse, start and length, filter, resonance, overdrive, delay and reverb (FX button, top bar for delay and reverb; all modelled on recordings of the device). Envelope and LFO are heard on the device only."));
+      content.push(el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, tab === "Env/LFO"
+        ? "Times and curve shapes of the envelope are measured on the device: attack up to 9 s, decay and release up to 38 s, all rising with the cube of the value. ▶ plays attack, decay and sustain; release and LFO are heard on the device only."
+        : "▶ plays the pad with level, pitch, pan, reverse, start and length, filter, resonance, overdrive, attack, decay and sustain, delay and reverb (FX button, top bar for delay and reverb; all modelled on recordings of the device). Release and LFO are heard on the device only."));
     }
   }
 
@@ -2182,7 +2189,7 @@ async function previewLoopGroup(index, group) {
     node.buffer = buffer;
     node.loop = (p.loopmode ?? 1) === 1;
     node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
-    fxEngine.connectVoice(ctx, node, p, 1, fxInfo);
+    fxEngine.connectVoice(ctx, node, p, 1, fxInfo, when);
     node.start(when);
     groupPreview.nodes.push(node);
   });

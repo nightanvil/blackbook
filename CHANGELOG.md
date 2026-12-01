@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
+- Envelope in the browser: pads, loop groups and sequences play attack, decay and sustain of the pad envelope with the times and curve shapes measured on the device. Release and LFO are still heard on the device only.
 - Local clone of the card: with the sync on, blackbook keeps a complete copy of the card in the backup folder (`clone/`) and synchronizes it with the card in both directions. The sync button right of Eject switches the sync on, chooses whether the views work on the card or on the clone, and runs Sync now with a list of copies, deletions and files changed on both sides. blackbook always starts on the card and offers the clone when the card is missing; connecting the card syncs automatically unless a decision is needed. Snapshots are taken before and after each sync.
 - Build: a Master FX section below the pads with delay, reverb and tempo for listening, as on the FX screens of the device. It is not saved with the patch (master effects belong to a project) and says so; Load from project takes the settings of a project, Reset goes back to the start values.
 - Projects: FX tab with the master delay and reverb of the project and the mixer of each track (level, pan, delay and reverb send). Changes are heard right away, can be undone and are written with Save to card; Load from Build copies the Build settings into the project.
@@ -20,6 +21,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Changed
 
+- Envelope graph in the pad editor: times rise with the cube of the value as on the device (attack 20 % is 72 ms, not 1.8 s), and attack, decay and release follow the measured curve shapes instead of straight lines.
+- Browser playback: the pad level plays silent at -60 dB and below and at +11.25 dB at the top value of +12 dB, as on the device. Delay feedback 100 % repeats the echoes without end until playback stops (Esc), as on the device.
 - Pad editor, Master FX and mixer: every value is an encoder with name and unit above and the value below, instead of a slider. Drag, mouse wheel and arrow keys change it (Shift finer); the drag covers the whole range in 160 to 400 pixels depending on its number of steps. The value can still be typed and dragged, double click resets it. The Sound tab groups its controls into Voice, Filter & Drive and Sends; the Env/LFO tab into Envelope (Attack, Decay, Sustain, Release, Velocity in one row under the envelope graph) and LFO (Shape, Rate, Depth, Beat Sync, Restart under the LFO graph). The LFO controls are named Shape, Rate and Depth.
 - Browser playback follows the measured curves of the device: pad and track pan keep the level on the pan side and lower the other channel (centered sounds were 3 dB too quiet), all sends follow (percent - 100) × 0.4 dB, the first echo has the level of the dry sound, Ping Pong echoes the left input after 1, 3, 5 delay times and the right input after 2, 4, 6, the delay filter is a band pass of the set width, Damping 100 % shortens the whole reverb tail, and the master level of a project applies to everything.
 - Projects: a track whose patch folder is no longer on the card shows its name in red on the track card.

@@ -2,11 +2,11 @@
 
 // Pad filter and overdrive, master delay and reverb of the blackbox 2 for playback in the browser,
 // with pad level and pan, mixer, sends and master level. Values follow the measurements in
-// docs/card-format.md, sections "Filter, resonance and overdrive", "Levels and pan" and
+// docs/card-format.md, sections "Filter, resonance and overdrive", "Levels and pan", "Envelope and LFO" and
 // "Delay, reverb and sends". Marked APPROX where nothing or only one point was measured.
 
 // Tooltip text wherever the emulation is heard or switched
-const FX_APPROX_NOTE = "Filter, resonance, overdrive, delay and reverb here are modelled on recordings of the device output. Filter, overdrive, levels, pan, sends and echoes follow measured curves closely; the reverb is an approximation. Values that were not measured are estimated. The device sounds different in detail.";
+const FX_APPROX_NOTE = "Filter, resonance, overdrive, envelope, delay and reverb here are modelled on recordings of the device output. Filter, overdrive, levels, pan, sends, envelope and echoes follow measured curves closely; the reverb is an approximation. Values that were not measured are estimated. The device sounds different in detail.";
 
 // Master FX as found in projects saved by the device; the builder has no project and uses these
 const FX_DEFAULTS = {
@@ -125,6 +125,67 @@ function fxLevel(milliDb) {
   return db <= -96 ? 0 : Math.pow(10, db / 20);
 }
 
+// Pad level: -60 dB and below is silence, the top value of +12 dB plays at +11.25 dB
+function fxPadLevel(milliDb) {
+  const value = milliDb || 0;
+  if (value <= -60000) return 0;
+  return Math.pow(10, (value >= 12000 ? 11.25 : value / 1000) / 20);
+}
+
+// ---------- envelope ----------
+
+// Attack 9 s x value^3. Decay and release 38 s x value^3 plus 256 samples at 48 kHz.
+function fxEnvelopeSeconds(key, value) {
+  const x = Math.max(0, Math.min(1000, value ?? 0)) / 1000;
+  if (key === "envattack") return 9 * x * x * x;
+  return 38 * x * x * x + 256 / FX_DEVICE_RATE;
+}
+
+// Attack rises along 1 - e^(-1.46 p), scaled to reach 1 at the end of the set time
+const ENV_ATTACK_BEND = 1.46;
+function fxAttackLevel(p) {
+  const t = Math.max(0, Math.min(1, p));
+  return (1 - Math.exp(-ENV_ATTACK_BEND * t)) / (1 - Math.exp(-ENV_ATTACK_BEND));
+}
+
+// Decay and release fall along a fixed curve, in dB at sixteenths of the set time; the set time is the
+// time to silence
+const ENV_FALL_DB = [0, -2.7, -5.4, -8.1, -10.9, -13.7, -16.5, -19.3, -22.2, -25.2, -28.3, -31.6, -35.1, -39.2, -44.2, -51.7];
+function fxFallLevel(p) {
+  const t = Math.max(0, p) * 16;
+  if (t >= 16) return 0;
+  const i = Math.floor(t);
+  // The last sixteenth ends in silence
+  if (i === 15) return Math.pow(10, ENV_FALL_DB[15] / 20) * (16 - t);
+  return Math.pow(10, (ENV_FALL_DB[i] + (ENV_FALL_DB[i + 1] - ENV_FALL_DB[i]) * (t - i)) / 20);
+}
+
+// Level of attack and decay at a time after the start; the decay runs from 1 to the sustain level.
+// APPROX: the decay towards a sustain above 0 was not measured.
+function fxEnvelopeLevel(params, seconds) {
+  const p = params || {};
+  const attack = fxEnvelopeSeconds("envattack", p.envattack);
+  const decay = fxEnvelopeSeconds("envdecay", p.envdecay);
+  const sustain = Math.max(0, Math.min(1000, p.envsus ?? 1000)) / 1000;
+  if (seconds < attack) return fxAttackLevel(seconds / attack);
+  return sustain + (1 - sustain) * fxFallLevel((seconds - attack) / decay);
+}
+
+// Schedules attack and decay on a gain parameter from when on, scaled by peak
+function fxScheduleEnvelope(param, params, when, peak) {
+  const p = params || {};
+  const attack = fxEnvelopeSeconds("envattack", p.envattack);
+  const decay = fxEnvelopeSeconds("envdecay", p.envdecay);
+  const sustain = Math.max(0, Math.min(1000, p.envsus ?? 1000)) / 1000;
+  param.cancelScheduledValues(when);
+  if (attack <= 0 && sustain >= 1) { param.setValueAtTime(peak, when); return; }
+  const total = attack + decay;
+  const points = Math.max(2, Math.min(4096, Math.ceil(total * 400)));
+  const curve = new Float32Array(points);
+  for (let i = 0; i < points; i++) curve[i] = peak * fxEnvelopeLevel(p, (i / (points - 1)) * total);
+  param.setValueCurveAtTime(curve, when, total);
+}
+
 // All sends, pad and track, delay and reverb: (percent - 100) x 0.4 dB, 0 is silence
 function fxSendGain(value) {
   if (!value || value <= 0) return 0;
@@ -135,9 +196,9 @@ function fxSendGain(value) {
 const DELAY_NOTE_QUARTERS = [1 / 16, 1 / 8, 1 / 4, 1 / 3, 3 / 8, 1 / 2, 2 / 3, 3 / 4, 1, 4 / 3, 2, 4];
 // Free delay time: 4 ms per unit, independent of the tempo
 const DELAY_SECONDS_PER_UNIT = 0.004;
-// Feedback is the amplitude factor per echo (per round trip with Ping Pong), value / 1000.
-// Capped below 1 so the loop stays stable at 100 %.
-const DELAY_FEEDBACK_MAX = 0.98;
+// Feedback is the amplitude factor per echo (per round trip with Ping Pong), value / 1000. At 100 % the
+// echoes repeat without loss until playback stops.
+const DELAY_FEEDBACK_MAX = 1;
 
 function fxDelaySeconds(delay, tempo) {
   if (delay.dealybeatsync) {
@@ -319,7 +380,7 @@ const fxEngine = {
     out.connect(audioOut.master);
 
     // Delay. With a send of 100 % and feedback 0 the echo has the level of the dry sound. The filter sits
-    // in the loop, so every echo is filtered again (APPROX: the filter was measured on the first echo only).
+    // in the loop, so every echo is filtered again.
     const delayIn = fxStereoGain(ctx);
     const sum = fxStereoGain(ctx);
     const feedback = fxStereoGain(ctx, Math.min(DELAY_FEEDBACK_MAX, Math.max(0, (delay.feedback ?? 0) / 1000)));
@@ -396,20 +457,22 @@ const fxEngine = {
     this.key = null;
   },
 
-  // Connects a voice: pad filter and overdrive, pad level, pad pan, track level, track pan and master
-  // level to the output, and the sends. The sends are fed after filter and overdrive. The pad send is
-  // taken before the track level, the track send after it; both add up. The pad pan applies to the
-  // delay, not to the reverb. ctxInfo: { fx, tempo, mix, main } (mix of the project mixer or null,
-  // main the master level of the project in thousandths of dB).
-  // APPROX: the pad level is applied after the overdrive; its place in the chain was not measured.
+  // Connects a voice: pad filter and overdrive, pad level with envelope, pad pan, track level, track pan
+  // and master level to the output, and the sends. The pad level sits after the overdrive. The sends are
+  // fed after filter and overdrive. The pad send is taken before the track level, the track send after
+  // it; both add up. The pad pan applies to the delay, not to the reverb. ctxInfo: { fx, tempo, mix,
+  // main } (mix of the project mixer or null, main the master level of the project in thousandths of
+  // dB). when: start time of the voice, for the envelope.
+  // APPROX: the envelope shares the pad level stage; its place relative to the overdrive was not measured.
+  // Release is not applied, the preview has no note off.
   // Mute of the mixer is not applied, so a muted track can still be edited and heard here.
-  connectVoice(ctx, node, params, velocityGain, ctxInfo) {
+  connectVoice(ctx, node, params, velocityGain, ctxInfo, when) {
     const p = params || {};
     const info = ctxInfo || {};
     const mix = info.mix || {};
     const chain = fxPadChain(ctx, p);
     const padGain = ctx.createGain();
-    padGain.gain.value = fxLevel(p.gaindb) * (velocityGain ?? 1);
+    fxScheduleEnvelope(padGain.gain, p, Math.max(ctx.currentTime, when || 0), fxPadLevel(p.gaindb) * (velocityGain ?? 1));
     const padPan = fxPanner(ctx, p.panpos);
     const trackGain = ctx.createGain();
     trackGain.gain.value = fxLevel(mix.trkgain);

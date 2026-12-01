@@ -1632,7 +1632,7 @@ const seqPlayer = {
     const node = ctx.createBufferSource();
     node.buffer = buffer;
     node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
-    fxEngine.connectVoice(ctx, node, p, velocity / 127, projectFxContext(currentTrack()));
+    fxEngine.connectVoice(ctx, node, p, velocity / 127, projectFxContext(currentTrack()), when);
     // A pad in a choke group cuts the other pads of its group
     const group = p.chokegrp || 0;
     if (group) {
