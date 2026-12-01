@@ -84,6 +84,8 @@ class ShredderSpec:
     # The one WAV of the track with the granslicer values in params; None when the patch has no sample yet
     pad: Pad | None
     track_gain: float = 0.0
+    # A Slicer: the same track without grains, a slicer cell instead of the granslicer cell
+    slicer: bool = False
 
 
 @dataclass
@@ -275,6 +277,7 @@ PAD_KINDS = {
     "oneshot": ("OneShots", "saminst"),
     "loop": ("Loops", "loopinst"),
     "shredder": ("Shredder", "granslicer"),
+    "slicer": ("Slicer", "slicer"),
 }
 # MIDI notes 36 to 127 reach the first 92 slices of a Shredder track
 MIDI_SLICES = 92
@@ -489,22 +492,27 @@ def check_slices(slices: list[int], frames: int | None, errors: list[str], warni
 
 
 def plan_shredder(card: Card, spec: ShredderSpec, base: Base | None = None) -> Plan:
-    """A Shredder track: one granslicer cell with the sound and grain settings, one WAV with its slices."""
+    """A Shredder track: one granslicer cell with the sound and grain settings, one WAV with its slices.
+    A Slicer track (spec.slicer) is the same with a slicer cell and without grains."""
     errors: list[str] = []
     warnings: list[str] = []
-    target, ref = resolve_target(card, "Shredder", spec.name, base, errors, warnings)
+    label, kind, cell_type, track_type = (
+        ("Slicer", "slicer", "slicer", "slicertrack") if spec.slicer
+        else ("Shredder", "shredder", "granslicer", "granslicertrack")
+    )
+    target, ref = resolve_target(card, label, spec.name, base, errors, warnings)
     mode = base.mode if base else "new"
-    if base is not None and 'type="granslicertrack"' not in base.text:
-        errors.append("the base patch is not a Shredder patch")
+    if base is not None and f'type="{track_type}"' not in base.text:
+        errors.append(f"the base patch is not a {label} patch")
 
     pad = spec.pad
     if pad is None or (pad.source is None and base is None):
-        errors.append("the Shredder has no sample")
+        errors.append(f"the {label} has no sample")
     info: WavInfo | None = None
     if pad is not None:
-        errors += padparams.validate(pad.params, "Shredder", "shredder")
+        errors += padparams.validate(pad.params, label, kind)
         if pad.source is not None:
-            info = check_wav(pad.source, "Shredder", errors, warnings)
+            info = check_wav(pad.source, label, errors, warnings)
     slices = None
     if pad is not None and pad.slices is not None and (pad.source is not None or base is None):
         slices = check_slices(pad.slices, info.frames if info else None, errors, warnings)
@@ -522,13 +530,13 @@ def plan_shredder(card: Card, spec: ShredderSpec, base: Base | None = None) -> P
         inst = dict(pad.params) if pad is not None else {}
         asset = new_sample() if active else {}
         track = {"cellname": spec.name, "trkgain": milli(spec.track_gain)}
-        xml = templates.shredder_patch(track, inst, asset, slices or [0])
+        xml = templates.shredder_patch(track, inst, asset, slices or [0], slicer=spec.slicer)
         xml_bom = True
     else:
         all_cells = patchedit.cells(base.text)
         existing = ""
         for i, cell in enumerate(all_cells):
-            if cell.type == "granslicer" and i + 1 < len(all_cells) and all_cells[i + 1].type == "samasst":
+            if cell.type == cell_type and i + 1 < len(all_cells) and all_cells[i + 1].type == "samasst":
                 existing = all_cells[i + 1].attrs.get("filename", "")
         update: tuple[dict, dict] = ({}, {})
         if pad is not None:
@@ -540,19 +548,19 @@ def plan_shredder(card: Card, spec: ShredderSpec, base: Base | None = None) -> P
             if slices is not None:
                 sample["slices"] = slices
             update = (dict(pad.params), sample)
-        xml, edit_errors = patchedit.edit_oneshot(base.text, {0: update}, "granslicer")
+        xml, edit_errors = patchedit.edit_oneshot(base.text, {0: update}, cell_type)
         errors += edit_errors
         if mode == "copy":
             xml = patchedit.set_track_params(xml, {"cellname": spec.name})
         xml_bom = base.has_bom
         if pad is not None and pad.source is None and mode == "copy":
-            warnings.append("the sample of the Shredder is missing; the copy keeps the reference without the file")
+            warnings.append(f"the sample of the {label} is missing; the copy keeps the reference without the file")
 
     copies = copies_for(names, infos, base)
     preview = None
     if not errors and samples_changed and active and info:
         preview = [(pad.source, info, 3.0)]
-    return Plan("Shredder", mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
+    return Plan(label, mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
 
 
 def zone_window(item: MultisampleZone, frames: int, label: str, errors: list[str]) -> dict:

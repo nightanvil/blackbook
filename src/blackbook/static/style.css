@@ -275,6 +275,7 @@ td input { width: 60px; padding: 3px 6px; }
 #view-build[data-type="multisample"] { --type: #6cbf84; }
 #view-build[data-type="loop"] { --type: #4fa3e0; }
 #view-build[data-type="shredder"] { --type: #c27be0; }
+#view-build[data-type="slicer"] { --type: #e0697f; }
 #view-build { --used: var(--type); }
 #view-build .seg button.active { background: var(--type); border-color: var(--type); color: #111; }
 #view-build .pad.selected { outline-color: var(--type); }
@@ -706,6 +707,8 @@ input[type="number"]:focus { cursor: text; }
 .proj-pads-main { flex: 1; min-width: 0; }
 .proj-pads-main[data-type="loop"] { --used: #4fa3e0; }
 .proj-pads-main[data-type="shredder"] { --used: #c27be0; }
+.proj-pads-main[data-type="slicer"] { --used: #e0697f; }
+.proj-pads-main[data-type="multisample"] { --used: #6cbf84; }
 
 /* Very wide windows: the whole UI keeps a readable width and sits in the middle */
 :root { --page-max: 1680px; }

@@ -208,7 +208,7 @@ document.addEventListener("keydown", (ev) => {
 
 // ---------- pads of a one-shot or loop track, edited with the pad grid and pad editor of the builder ----------
 
-const TRACK_KINDS = { samtrack: "oneshot", looptrack: "loop", granslicertrack: "shredder", multisamtrack: "multisample" };
+const TRACK_KINDS = { samtrack: "oneshot", looptrack: "loop", granslicertrack: "shredder", multisamtrack: "multisample", slicertrack: "slicer" };
 
 function trackKind(track) { return TRACK_KINDS[track.type] || "oneshot"; }
 
@@ -282,7 +282,7 @@ function openPads(container) {
     track.padState = Object.fromEntries(track.pads.map((p) => [p.slot, structuredClone(p)]));
     track.padOrig = padKey(track.padState, kind);
   }
-  if (kind === "shredder") state.selectedSlice = 0;
+  if (kind === "shredder" || kind === "slicer") state.selectedSlice = 0;
   if (kind === "multisample") state.selectedZone = 0;
   if (kind === "loop" && track.groupState === undefined) track.groupState = structuredClone(track.groups);
   state.pads = track.padState;
@@ -297,6 +297,8 @@ function openPads(container) {
     el("div", { class: "proj-pads" }, browser, main),
     el("p", { class: "muted hint-small" }, kind === "multisample"
       ? "This is the multisample of the track in this project: its zones with key and velocity ranges, window and loop points, and the sound settings. Drag WAVs from the browser onto the zone map to add zones. Save to card writes the changes into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."
+      : kind === "slicer"
+      ? "This is the Slicer of the track in this project: its WAV, the slices and the sound and setup settings. Drag a WAV from the browser onto the slice grid to replace the sample. Save to card writes the changes into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."
       : kind === "shredder"
       ? "This is the Shredder of the track in this project: its WAV, the slices and the sound and grain settings. Drag a WAV from the browser onto the slice grid to replace the sample. Save to card writes the changes into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."
       : kind === "loop"
@@ -310,6 +312,7 @@ function closePads() {
   const home = proj.padsOpen;
   if (!home) return;
   shredderPlayer.stop();
+  slicerPlayer.stop();
   const browser = document.querySelector("aside.browser");
   const oneshot = document.getElementById("b-oneshot");
   home.browserHome[0].insertBefore(browser, home.browserHome[1]);
@@ -375,7 +378,8 @@ function renderProjectTabs() {
   fill(wrap, PROJECT_TABS.filter((t) => !t.padsOnly || padded).map((t) =>
     el("button", { class: proj.tab === t.id ? "active" : "", onclick: () => selectProjectTab(t.id) },
       t.id === "pads" && track.type === "looptrack" ? "Loops" : t.id === "pads" && track.type === "granslicertrack" ? "Shredder"
-        : t.id === "pads" && track.type === "multisamtrack" ? "Multisample" : t.label,
+        : t.id === "pads" && track.type === "multisamtrack" ? "Multisample"
+        : t.id === "pads" && track.type === "slicertrack" ? "Slicer" : t.label,
       t.id === "pads" && track && (padsChanged(track) || groupsChanged(track)) ? el("span", { class: "dot", title: "unsaved changes" }) : null,
       t.id === "fx" && (fxChanged() || proj.data.tracks.some(mixChanged)) ? el("span", { class: "dot", title: "unsaved changes" }) : null)),
     // Only on the Samples tab: the samples of the selected track or of all tracks
@@ -1136,7 +1140,7 @@ function removeHidden() {
 
 // Track types whose sequences address notes: an event's pitch is the MIDI note, chan stays 0. One-shot tracks
 // address a pad with chan (pitch 0). Shredder note 36 (C2) plays slice 1; a multisample plays the zone of the note.
-const PIANO_TRACKS = new Set(["granslicertrack", "multisamtrack"]);
+const PIANO_TRACKS = new Set(["granslicertrack", "multisamtrack", "slicertrack"]);
 const SLICE_BASE_NOTE = 36;
 const BLACK_KEYS = new Set([1, 3, 6, 8, 10]);
 
@@ -1155,8 +1159,9 @@ function evKey(e) { return isPiano(currentTrack()) ? e.pitch : e.chan; }
 function setEvKey(e, key) { if (isPiano(currentTrack())) e.pitch = key; else e.chan = key; }
 
 // The Shredder of a track as it plays: the edited one while the Shredder tab has changes
+// The Shredder or Slicer of a track as it plays: both are one WAV with slices
 function shredderOfTrack(track) {
-  if (!track || track.type !== "granslicertrack") return null;
+  if (!track || (track.type !== "granslicertrack" && track.type !== "slicertrack")) return null;
   return (track.padState && track.padState[0]) || track.pads[0] || null;
 }
 
@@ -1357,6 +1362,8 @@ function stepGrid(track, seq) {
     el("div", { class: "seq-grid-wrap" }, grid, velocityLane(seq, steps)),
     el("p", { class: "muted hint-small" }, piano && track.type === "multisamtrack"
       ? "Piano roll: one row per note, highest on top; each note plays the zone whose key and velocity ranges hold it, shifted from the zone's root note. Rows of notes without a zone are dimmed. Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it in time or to another note, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > after a row name move the notes of that row by one offset. Right-click a note name for row tools, ⋯ for sequence tools. Space plays and stops. Launch Gate ends a note with its length, Trigger plays the zone to its end, Toggle plays until the same note comes again; Loop repeats the loop of the zone while the note is held; Poly sets how many notes sound at once. Changes in the Multisample tab are heard while it plays."
+      : piano && track.type === "slicertrack"
+      ? "Piano roll: one row per note, highest on top; C2 (note 36) plays slice 1, every note up the next slice. Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it in time or to another note, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > after a row name move the notes of that row by one offset. Right-click a note name for row tools, ⋯ for sequence tools. Space plays and stops. Playback plays each slice with the Slicer's settings: Quant delays a note to the next point of its grid, Seq moves on to another slice with every note, Launch Gate ends a slice with the note, Trigger plays it to its end, Toggle until the next note, Loop repeats it, Sync stretches the WAV to the tempo. Changes in the Slicer tab are heard while it plays."
       : piano
       ? "Piano roll: one row per note, highest on top; C2 (note 36) plays slice 1, every note up the next slice. Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it in time or to another note, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > after a row name move the notes of that row by one offset. Right-click a note name for row tools, ⋯ for sequence tools. Space plays and stops. Playback runs each slice through the grain engine with the Shredder's settings; Launch Gate ends a slice with the note, Trigger plays it to its end, Toggle plays until the next note switches it off, Poly Mono cuts the slice before. Changes in the Shredder tab are heard while it plays."
       : "Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > after a row name move the notes of that row by one offset. Right-click a pad name for row tools, ⋯ for sequence tools. Space plays and stops. Playback follows step length, velocity, probability, offset and the pad's level, pitch, pan, start and length; swing and choke groups are approximated, effects are heard on the device only."));
@@ -2136,7 +2143,7 @@ async function saveProject() {
         slot: Number(slot), source: pad.source, loop_mode: pad.loop_mode || 0,
         params: Object.fromEntries(Object.entries(pad.params || {}).filter(([k]) => known.has(k))),
         start: kind === "oneshot" ? pad.start ?? null : null, length: kind === "oneshot" ? pad.length ?? null : null,
-        slices: kind === "shredder" && pad.source ? shredderSlices(pad) : null,
+        slices: (kind === "shredder" || kind === "slicer") && pad.source ? shredderSlices(pad) : null,
       }));
     }
     // Groups left at the device default follow the top row of the pads as they are now
@@ -2270,12 +2277,13 @@ const seqPlayer = {
   },
 
   // The LED of the pad lights up when its note sounds
-  flash(chan, when, seconds = 0) {
+  // withGrid false lights only the LED, for players that light the grid themselves
+  flash(chan, when, seconds = 0, withGrid = true) {
     const delay = Math.max(0, (when - audioOut.context().currentTime) * 1000);
     setTimeout(() => {
       const led = document.querySelector(`.seq-led[data-chan="${chan}"]`);
       // In the Pads tab the pad itself lights up, in the Shredder tab the slice of the note
-      const grid = proj.padsOpen ? document.getElementById("pads") : null;
+      const grid = proj.padsOpen && withGrid ? document.getElementById("pads") : null;
       const pad = !grid ? null : isPiano(currentTrack())
         ? grid.querySelector(`.slice[data-index="${chan - SLICE_BASE_NOTE}"]`)
         : grid.children[chan];
@@ -2328,6 +2336,7 @@ const seqPlayer = {
     if (!pad || !pad.source) return;
     const index = pitch - SLICE_BASE_NOTE;
     if (index < 0 || index >= shredderSlices(pad).length) return;
+    if (track.type === "slicertrack") { this.slicerNote(track, pad, index, pitch, velocity, when, gate); return; }
     const ctx = audioOut.context();
     const buffer = shredderPlayer.cached(ctx, pad.source);
     if (!buffer) { shredderPlayer.buffer(ctx, pad.source).catch(() => {}); return; }
@@ -2335,6 +2344,26 @@ const seqPlayer = {
     const voice = shredderPlayer.startVoice(pad, buffer, index, at, { velocity: velocity / 127, fxInfo: projectFxContext(track), gate });
     // A note that switches a Toggle slice off does not light up
     if (voice && track === currentTrack()) this.flash(pitch, at, gate || 0);
+  },
+
+  // A Slicer note: Quant delays it to the next point of its grid, counted from the start of playback; the
+  // Slicer's Seq step picks the slice it plays
+  slicerNote(track, pad, index, pitch, velocity, when, gate) {
+    const ctx = audioOut.context();
+    const tempo = proj.tempo;
+    const entry = slicerPlayer.cached(ctx, pad, tempo);
+    if (!entry) { slicerPlayer.load(pad, tempo).catch(() => {}); return; }
+    let at = Math.max(when, ctx.currentTime);
+    const quarters = SLICER_QUANT_QUARTERS[slicerParams(pad).slicerquantsize ?? 13] || 0;
+    if (quarters && this.startedAt != null) {
+      const span = (quarters * 60) / tempo;
+      at = this.startedAt + Math.ceil((at - this.startedAt) / span - 1e-6) * span;
+    }
+    const shown = track === currentTrack();
+    const voice = slicerPlayer.startVoice(pad, entry, index, at, {
+      velocity: velocity / 127, fxInfo: projectFxContext(track), gate, owner: track, light: shown && !!proj.padsOpen,
+    });
+    if (voice && shown) this.flash(pitch, at, gate || 0, false);
   },
 
   async hit(pad, velocity) {
@@ -2362,6 +2391,10 @@ const seqPlayer = {
           const notes = track.sequences.flatMap((q) => q.events.map((e) => [e.pitch, e.velocity ?? 100]));
           return multisamplePlayer.preload(multisampleOfTrack(track), notes);
         }
+        if (track.type === "slicertrack") {
+          const slicer = shredderOfTrack(track);
+          return slicer && slicer.source ? slicerPlayer.load(slicer, proj.tempo) : null;
+        }
         if (isPiano(track)) {
           const shredder = shredderOfTrack(track);
           return shredder && shredder.source ? shredderPlayer.buffer(ctx, shredder.source) : null;
@@ -2383,6 +2416,7 @@ const seqPlayer = {
   // All lanes start together; loops of a loop lane start again with them
   restart() {
     const start = audioOut.context().currentTime + 0.08;
+    this.startedAt = start;
     for (const lane of this.lanes) {
       if (lane.running) for (const entry of lane.running.values()) { try { entry.node.stop(); } catch (_) { /* ended */ } }
       Object.assign(lane, { loopStart: start, until: start, loops: [], loopPushed: false, running: null, preparing: null, started: false });
@@ -2582,6 +2616,7 @@ const seqPlayer = {
     for (const v of this.voices) { try { v.node.stop(); } catch (_) { /* ended */ } }
     this.voices = [];
     shredderPlayer.stopSequencer();
+    slicerPlayer.stopSequencer();
     multisamplePlayer.stopSequencer();
     const head = document.getElementById("seq-playhead");
     if (head) head.hidden = true;

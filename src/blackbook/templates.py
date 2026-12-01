@@ -87,6 +87,8 @@ TRACK_PARAMS = {
         ("uiKeyOffset", "36"),
     ],
 }
+# Slicer tracks have the track attributes of a Shredder track
+TRACK_PARAMS["slicertrack"] = TRACK_PARAMS["granslicertrack"]
 
 SAMINST_PARAMS = [
     ("gaindb", "0"),
@@ -207,6 +209,9 @@ GRANSLICER_PARAMS = [
     ("gransspeed", "1000"),
 ]
 MAX_SLICES = 128
+# The slicer cell of a Slicer track: the attributes of the granslicer cell without the grain settings, as in
+# Slicer patches saved by the device
+SLICER_PARAMS = [(k, v) for k, v in GRANSLICER_PARAMS if not k.startswith("grans")]
 
 LOOPGROUP_PARAMS = [
     ("cellname", ""),
@@ -300,6 +305,14 @@ def granslicer_cell(values: dict[str, object], indent: str = "            ") -> 
     ]
 
 
+def slicer_cell(values: dict[str, object], indent: str = "            ") -> list[str]:
+    return [
+        f'{indent}<cell type="slicer">',
+        f"{indent}    {params(SLICER_PARAMS, values)}",
+        f"{indent}</cell>",
+    ]
+
+
 def saminst_cell(values: dict[str, object], indent: str = "            ") -> list[str]:
     return [
         f'{indent}<cell type="saminst">',
@@ -381,19 +394,27 @@ def loop_patch(track_values: dict[str, object], pads: dict[int, tuple[dict, dict
     return document("looptrack", track_values, cells, after)
 
 
-def shredder_patch(track_values: dict[str, object], inst: dict[str, object], asset: dict, slices: list[int]) -> str:
-    """Shredder patch in the cell order the device saves: sequence, granslicer cell, then the WAV with its slices."""
+def shredder_patch(
+    track_values: dict[str, object], inst: dict[str, object], asset: dict, slices: list[int], slicer: bool = False
+) -> str:
+    """Shredder or Slicer patch in the cell order the device saves: sequence, granslicer or slicer cell, then the
+    WAV with its slices."""
     indent = "            "
+    track_type = "slicertrack" if slicer else "granslicertrack"
+    cell = slicer_cell if slicer else granslicer_cell
     lines = [
         "<document>",
         '    <session version="1">',
-        '        <track type="granslicertrack">',
-        f"{indent}{params(TRACK_PARAMS['granslicertrack'], track_values)}",
-        *noteseq_cell("granslicertrack", indent),
-        *granslicer_cell({**inst, "celldisppos": 0}, indent),
+        f'        <track type="{track_type}">',
+        f"{indent}{params(TRACK_PARAMS[track_type], track_values)}",
+        *noteseq_cell(track_type, indent),
+        *cell({**inst, "celldisppos": 0}, indent),
         *samasst_cell(asset, indent, slices),
         "        </track>",
         "    </session>",
         "</document>",
     ]
     return XML_HEADER + "\n".join(lines) + "\n"
+
+
+NOTESEQ_PARAMS["slicertrack"] = NOTESEQ_PARAMS["granslicertrack"]

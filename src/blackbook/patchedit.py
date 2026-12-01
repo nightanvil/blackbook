@@ -119,7 +119,8 @@ def edit_oneshot(
 ) -> tuple[str, list[str]]:
     """updates maps celldisppos to (instrument values, samasst values).
 
-    inst_type is saminst for one-shot tracks, loopinst for loop tracks and granslicer for Shredder tracks.
+    inst_type is saminst for one-shot tracks, loopinst for loop tracks, granslicer for Shredder tracks and slicer
+    for Slicer tracks.
     The samasst values may hold "slices", a list of slice positions in frames that replaces the <slices> element.
     """
     editor = Editor(text)
@@ -127,6 +128,7 @@ def edit_oneshot(
     new_inst = {
         "loopinst": templates.loopinst_cell,
         "granslicer": templates.granslicer_cell,
+        "slicer": templates.slicer_cell,
     }.get(inst_type, templates.saminst_cell)
     slots = {}
     for i, cell in enumerate(editor.cells):
@@ -249,7 +251,7 @@ def set_track_params(text: str, values: dict[str, object]) -> str:
 
 
 CELL_TYPE_RE = re.compile(r'<cell type="(\w+)">')
-LABELS = {"noteseq": "sequence", "loopgroup": "loop group", "samasst": "sample", "granslicer": "shredder"}
+LABELS = {"noteseq": "sequence", "loopgroup": "loop group", "samasst": "sample", "granslicer": "shredder", "slicer": "slicer"}
 # Names of the patch's own settings (the track params of patch.xml) as the user knows them
 PATCH_ATTR_NAMES = {"cellname": "name"}
 

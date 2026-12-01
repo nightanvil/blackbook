@@ -653,7 +653,7 @@ def create_app(
                 return builder.plan_loop(card, builder.LoopSpec(body.name.strip(), body.tags, pads, groups), base)
             spec = builder.OneShotSpec(body.name.strip(), body.tags, pads, body.track_gain)
             return builder.plan_oneshot(card, spec, base)
-        if body.type == "shredder":
+        if body.type in ("shredder", "slicer"):
             pad = next((p for p in body.pads if p.slot == 0), None)
             shredder_pad = (
                 None
@@ -662,7 +662,9 @@ def create_app(
                     source=sources.resolve(pad.source) if pad.source else None, params=pad.params, slices=pad.slices
                 )
             )
-            spec = builder.ShredderSpec(body.name.strip(), body.tags, shredder_pad, body.track_gain)
+            spec = builder.ShredderSpec(
+                body.name.strip(), body.tags, shredder_pad, body.track_gain, slicer=body.type == "slicer"
+            )
             return builder.plan_shredder(card, spec, base)
         if body.type == "multisample":
             zones = [multisample_zone(z) for z in body.zones]
@@ -1228,7 +1230,7 @@ def create_app(
 
     @app.get("/api/patch/load")
     def patch_load(ref: str) -> dict:
-        """Builder state of an existing one-shot, loop, Shredder or multisample patch."""
+        """Builder state of an existing one-shot, loop, Shredder, Slicer or multisample patch."""
         try:
             patch_dir = card.patch_dir(ref)
         except FileNotFoundError as exc:
@@ -1289,11 +1291,12 @@ def create_app(
             result.update(type=kind, pads=pads, missing=missing, adjusted=adjusted)
             if kind == "loop":
                 result["groups"] = loop_groups_of(all_cells)
-        elif track_type == "granslicertrack":
+        elif track_type in ("granslicertrack", "slicertrack"):
+            kind = "slicer" if track_type == "slicertrack" else "shredder"
             pads = []
             missing = []
             for i, cell in enumerate(all_cells):
-                if cell.type != "granslicer":
+                if cell.type != ("slicer" if kind == "slicer" else "granslicer"):
                     continue
                 nxt = all_cells[i + 1] if i + 1 < len(all_cells) and all_cells[i + 1].type == "samasst" else None
                 filename = nxt.attrs.get("filename", "") if nxt else ""
@@ -1307,13 +1310,13 @@ def create_app(
                         "slot": 0,
                         "source": source,
                         "filename": filename,
-                        "params": padparams.read(cell.attrs, "shredder"),
+                        "params": padparams.read(cell.attrs, kind),
                         "slices": patchedit.slice_positions(text[nxt.start : nxt.end]),
                         "frames": wav_frames(source),
                     }
                 )
                 break
-            result.update(type="shredder", pads=pads, missing=missing, adjusted=[])
+            result.update(type=kind, pads=pads, missing=missing, adjusted=[])
         elif track_type == "multisamtrack":
             inst = next((c for c in all_cells if c.type == "saminst"), None)
             zones = projectseq.zones_of(text)
@@ -1507,17 +1510,18 @@ def create_app(
     def track_pad_updates(
         text: str, index: int, pads: list[PadIn], project_dir: Path, copies: list[tuple[Path, Path]]
     ) -> dict[int, tuple[dict, dict]]:
-        """Pad changes of a one-shot, loop or Shredder track in a project.
+        """Pad changes of a one-shot, loop, Shredder or Slicer track in a project.
 
         Samples on the card are referenced where they are, relative to the card root. Samples from the
         inbox or a library are copied into the project folder and referenced as .\\name, like recordings.
         """
         track = next((tr for tr in projectseq.tracks(text) if tr.index == index), None)
         if track is None or track.type not in projectseq.PAD_TRACKS:
-            raise HTTPException(400, f"track {index} is not a one-shot, loop or Shredder track")
+            raise HTTPException(400, f"track {index} is not a one-shot, loop, Shredder or Slicer track")
         kind = projectseq.PAD_TRACKS[track.type][1]
         is_loop = kind == "loop"
-        is_shredder = kind == "shredder"
+        # Shredder and Slicer: one WAV with slices on pad 0
+        is_shredder = kind in ("shredder", "slicer")
         existing = {p["slot"]: p for p in projectseq.pads_of(text, track)}
         used = {p.name.casefold() for p in project_dir.iterdir()} | {t.name.casefold() for _, t in copies}
         errors: list[str] = []
@@ -1529,7 +1533,7 @@ def create_app(
                 raise HTTPException(400, f"invalid pad {pad.slot}")
             if pad.source is None:
                 continue
-            label = "Shredder" if is_shredder else f"pad {builder.pad_number(pad.slot)}"
+            label = kind.capitalize() if is_shredder else f"pad {builder.pad_number(pad.slot)}"
             errors += padparams.validate(pad.params, label, kind)
             path = sources.resolve(pad.source)
             info = builder.check_wav(path, label, errors, [])

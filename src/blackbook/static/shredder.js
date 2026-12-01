@@ -250,14 +250,14 @@ function seqFxContext() {
 function markShredderPlaying() {
   const grid = document.getElementById("pads");
   if (!grid || !grid.classList.contains("slices")) return;
-  const playing = shredderPlayer.playingSlice(shredderPad());
+  const playing = slicePlayer().playingSlice(shredderPad());
   grid.querySelectorAll(".slice").forEach((node) => node.classList.toggle("playing", Number(node.dataset.index) === playing));
 }
 
 function playShredderSlice(index) {
   const pad = shredderPad();
   if (!pad || !pad.source) return;
-  shredderPlayer.toggle(pad, index ?? shredderSelectedSlice());
+  slicePlayer().toggle(pad, index ?? shredderSelectedSlice());
 }
 
 // ---------- slice grid ----------
@@ -265,6 +265,7 @@ function playShredderSlice(index) {
 function setShredderSample(source) {
   const old = shredderPad();
   shredderPlayer.stop();
+  slicerPlayer.stop();
   // A new WAV keeps the sound and grain settings and starts as one slice, as Paste does on the device
   state.pads[0] = old
     ? { ...old, source, filename: null, frames: null, slices: [0] }
@@ -280,22 +281,24 @@ function renderShredderGrid(grid) {
   grid.classList.add("slices");
   let area;
   if (!pad) {
-    area = el("div", { class: "slice-area empty muted" }, "Drop one WAV here. A Shredder plays one file, cut into up to 128 slices.");
+    area = el("div", { class: "slice-area empty muted" }, padKind() === "slicer"
+      ? "Drop one WAV here. A Slicer plays one file, cut into up to 128 slices."
+      : "Drop one WAV here. A Shredder plays one file, cut into up to 128 slices.");
   } else {
     const slices = shredderSlices(pad);
     const selected = shredderSelectedSlice();
-    const playing = shredderPlayer.playingSlice(pad);
+    const playing = slicePlayer().playingSlice(pad);
     const cells = slices.map((pos, index) => el("button", {
       class: "slice" + (index === selected ? " selected" : "") + (index === playing ? " playing" : "") + (index >= SHREDDER_MIDI_SLICES ? " beyond" : ""),
       "data-index": String(index),
       title: `Slice ${index + 1} at frame ${pos}` + (index >= SHREDDER_MIDI_SLICES ? ". MIDI notes do not reach it, only the grid." : `, MIDI note ${36 + index}`),
       onclick: () => {
         state.selectedSlice = index;
-        if (state.autoPreview) playShredderSlice(index); else shredderPlayer.stop();
+        if (state.autoPreview) playShredderSlice(index); else slicePlayer().stop();
         renderPads();
       },
     }, String(index + 1)));
-    area = el("div", { class: "slice-area", title: "Drop a WAV here to replace the sample; the sound and grain settings stay" },
+    area = el("div", { class: "slice-area", title: padKind() === "slicer" ? "Drop a WAV here to replace the sample; the settings stay" : "Drop a WAV here to replace the sample; the sound and grain settings stay" },
       el("div", { class: "slice-file" + (pad.source ? "" : " err") },
         pad.source ? baseName(pad.source) : `${pad.filename} (missing)`,
         el("span", { class: "muted" }, ` · ${slices.length} slice${slices.length === 1 ? "" : "s"}`)),
@@ -450,7 +453,8 @@ function shredderWavTab(pad) {
   // The playhead follows the read position while a slice of this pad plays
   const follow = () => {
     if (!canvas.isConnected) return;
-    const pos = shredderPlayer.playingSlice(pad) != null ? shredderPlayer.position() : null;
+    const player = slicePlayer();
+    const pos = player.playingSlice(pad) != null ? player.position() : null;
     if (!wavePlayer.playing && view.playhead !== pos) {
       view.playhead = pos;
       if (pos != null && pad.params.slicescroll && (pos < view.viewStart || pos > view.viewEnd)) view.scroll(pos - view.viewStart);
@@ -463,10 +467,10 @@ function shredderWavTab(pad) {
   const sliceParams = padParamsList().filter((p) => p.group === "WAV");
   return [
     el("div", { class: "wav-tools" },
-      el("button", { class: "small", title: "Play the selected slice through the grain engine", onclick: () => playShredderSlice(view.selectedMarker ?? 0) }, "▶ Slice"),
+      el("button", { class: "small", title: padKind() === "slicer" ? "Play the selected slice with the Slicer's settings" : "Play the selected slice through the grain engine", onclick: () => playShredderSlice(view.selectedMarker ?? 0) }, "▶ Slice"),
       el("button", { class: "small", title: "Play the file from the cursor without grains, as touching the WAV view of the device", onclick: () => {
         if (wavePlayer.playing) return wavePlayer.stop();
-        shredderPlayer.stop();
+        slicePlayer().stop();
         wavePlayer.play(view, view.cursor ?? 0, view.frames);
       } }, "▶ From cursor"),
       snapToggle(),
@@ -475,7 +479,7 @@ function shredderWavTab(pad) {
     canvas,
     el("div", { class: "wav-tools" },
       el("button", { class: "small", title: "New slice at the cursor; click the waveform to set the cursor", onclick: () => {
-        if (pad.slices.length >= SHREDDER_MAX_SLICES) { toast(`A Shredder holds at most ${SHREDDER_MAX_SLICES} slices`, true); return; }
+        if (pad.slices.length >= SHREDDER_MAX_SLICES) { toast(`A ${padKind() === "slicer" ? "Slicer" : "Shredder"} holds at most ${SHREDDER_MAX_SLICES} slices`, true); return; }
         const at = view.snapFrame(view.cursor ?? 0);
         if (pad.slices.includes(at)) return;
         pad.slices.push(at);
@@ -505,7 +509,8 @@ function shredderWavTab(pad) {
         if (!view.frames) return;
         replaceAll(scanTransients(view.channels, view.rate, threshold / 100).map((f) => view.snapFrame(f)), "found");
       } }, "Scan"),
-      cueButton),
+      cueButton,
+      padKind() === "slicer" ? el("button", { class: "small", title: "The Seq position starts again at 0, so the next trigger plays its own slice; only with Seq other than None (Setup)", disabled: !(pad.params.slicestepmode > 0), onclick: () => slicerPlayer.restartSeq() }, "Seq restart") : null),
     el("div", { class: "pad-form" },
       el("label", {}, "Sel Slice", selInput),
       el("label", {}, "Slice Pos (frames)", posInput),

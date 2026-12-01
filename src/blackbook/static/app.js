@@ -9,7 +9,7 @@ const state = {
   roots: [],
   browse: { root: "card", path: "Samples", entries: [] },
   buildType: "oneshot",
-  padParamsByType: { oneshot: [], loop: [], shredder: [], multisample: [] },
+  padParamsByType: { oneshot: [], loop: [], shredder: [], multisample: [], slicer: [] },
   pads: {},
   // Loop groups of a loop patch; null follows the top row of pads as the device seeds them
   loopGroups: null,
@@ -332,6 +332,7 @@ function stopAll() {
   wavePlayer.stop();
   padPreview.stop();
   shredderPlayer.stopAll();
+  slicerPlayer.stopAll();
   multisamplePlayer.stopAll();
   if (groupPreview.index != null) { groupPreview.stop(); renderLoopGroups(); }
   if (seqPlayer.playing) { seqPlayer.stop(); renderSequencer(); }
@@ -734,7 +735,7 @@ async function showPatch(ref) {
     )
   );
 
-  const editable = summary && ["OneShots", "SampInst", "Loops", "Shredder"].includes(summary.type);
+  const editable = summary && ["OneShots", "SampInst", "Loops", "Shredder", "Slicer"].includes(summary.type);
   const deleteButton = isUser
     ? el("button", { class: "danger", title: "Delete this patch from the card", onclick: (ev) => busyWhile(ev.currentTarget, () => deletePatch(ref)) }, "Delete")
     : null;
@@ -944,7 +945,7 @@ function buildBody() {
     base_ref: state.baseRef,
     mode: state.mode,
   };
-  if (state.buildType === "shredder") {
+  if (state.buildType === "shredder" || state.buildType === "slicer") {
     const known = new Set(padParamsList().map((p) => p.key));
     const pad = state.pads[0];
     body.pads = pad ? [{
@@ -1074,8 +1075,8 @@ document.getElementById("plan-apply").addEventListener("click", async () => {
 
 function renderPads() {
   const grid = document.getElementById("pads");
-  if (padKind() === "shredder" || padKind() === "multisample") {
-    if (padKind() === "shredder") renderShredderGrid(grid); else renderMultisampleMap(grid);
+  if (["shredder", "slicer", "multisample"].includes(padKind())) {
+    if (padKind() === "multisample") renderMultisampleMap(grid); else renderShredderGrid(grid);
     renderPadEditor();
     renderLoopGroups();
     return;
@@ -1243,7 +1244,7 @@ function previewFollowEdits() {
 // Pad type of the pad grid: the project's Pads tab edits the type of its track, the builder its own type
 function padKind() {
   if (typeof proj !== "undefined" && proj.padsOpen) return proj.padsOpen.kind;
-  return ["loop", "shredder", "multisample"].includes(state.buildType) ? state.buildType : "oneshot";
+  return ["loop", "shredder", "multisample", "slicer"].includes(state.buildType) ? state.buildType : "oneshot";
 }
 
 function padParamsList() { return state.padParamsByType[padKind()] || []; }
@@ -1725,7 +1726,7 @@ async function loadBuilderFxFrom(name) {
 function renderBuilderFx() {
   const box = document.getElementById("b-masterfx");
   if (!box) return;
-  box.hidden = !["oneshot", "loop", "shredder", "multisample"].includes(state.buildType);
+  box.hidden = !["oneshot", "loop", "shredder", "multisample", "slicer"].includes(state.buildType);
   if (box.hidden) return;
   const fx = builderFx();
   if (!state.projects) api("GET", "/api/projects").then((list) => { state.projects = list; renderBuilderFx(); }).catch(() => {});
@@ -1797,7 +1798,7 @@ async function loopAudio(pad, tempo) {
 
 async function previewPad(pad) {
   if (!pad || !pad.source) return;
-  if (padKind() === "shredder") { playShredderSlice(); return; }
+  if (padKind() === "shredder" || padKind() === "slicer") { playShredderSlice(); return; }
   if (padKind() === "multisample") { multisamplePlayer.previewZone(pad, selectedZone(pad)); return; }
   // A second click on the same pad stops it, another pad takes over
   const same = padPreview.pad === pad;
@@ -1949,8 +1950,8 @@ function clearPad(slot) {
   const pad = state.pads[slot];
   if (!pad) return;
   delete state.pads[slot];
-  if (padKind() === "shredder") {
-    toast("Sample removed from the Shredder");
+  if (padKind() === "shredder" || padKind() === "slicer") {
+    toast(`Sample removed from the ${padKind() === "slicer" ? "Slicer" : "Shredder"}`);
   } else {
     state.padClipboard = structuredClone(pad);
     toast(`Pad ${padNumber(slot)} cleared. Paste brings it back.`);
@@ -1987,7 +1988,7 @@ document.addEventListener("keydown", (ev) => {
 // Tab and Shift+Tab inside the pad grid or pad editor go to the next or previous pad with a sample, the same
 // control stays focused
 document.addEventListener("keydown", (ev) => {
-  if (ev.key !== "Tab" || ev.ctrlKey || ev.altKey || ev.metaKey || padKind() === "shredder" || padKind() === "multisample") return;
+  if (ev.key !== "Tab" || ev.ctrlKey || ev.altKey || ev.metaKey || ["shredder", "slicer", "multisample"].includes(padKind())) return;
   const box = document.getElementById("b-oneshot");
   if (!box || box.hidden || !box.contains(document.activeElement) || document.querySelector("dialog[open]")) return;
   const filled = PAD_SLOTS_BY_NUMBER.filter((s) => state.pads[s]);
@@ -2008,7 +2009,10 @@ document.addEventListener("keydown", (ev) => {
 function renderPadEditor() {
   const panel = document.getElementById("pad-editor");
   if (padKind() === "multisample") { renderMultisampleEditor(panel); return; }
-  const shredder = padKind() === "shredder";
+  // Shredder and Slicer share the slice grid and the WAV tab with the slices
+  const slicer = padKind() === "slicer";
+  const shredder = padKind() === "shredder" || slicer;
+  const typeName = slicer ? "Slicer" : "Shredder";
   if (shredder) state.selectedPad = 0;
   const slot = state.selectedPad;
   const pad = slot != null ? state.pads[slot] : null;
@@ -2027,16 +2031,16 @@ function renderPadEditor() {
 
   if (!pad.source) {
     panel.replaceChildren(
-      el("strong", {}, shredder ? `Shredder: ${pad.filename}` : `Pad ${padNumber(slot)}: ${pad.filename}`),
+      el("strong", {}, shredder ? `${typeName}: ${pad.filename}` : `Pad ${padNumber(slot)}: ${pad.filename}`),
       el("p", { class: "err" }, shredder
-        ? "The sample of this Shredder is missing on the card. It stays unchanged unless you drop a new WAV onto the slice grid or clear it."
+        ? `The sample of this ${typeName} is missing on the card. It stays unchanged unless you drop a new WAV onto the slice grid or clear it.`
         : "The file of this pad is missing on the card. The pad stays unchanged unless you drop a new sample onto it or clear it."),
       el("button", { class: "small", onclick: () => clearPad(slot) }, "Clear"));
     return;
   }
 
   pad.params = { ...defaultPadParams(), ...(pad.params || {}) };
-  const tabs = shredder ? SHREDDER_TABS : PAD_TABS;
+  const tabs = slicer ? SLICER_TABS : shredder ? SHREDDER_TABS : PAD_TABS;
   const tab = tabs.includes(state.padTab) ? state.padTab : "Sound";
   const isLoop = padKind() === "loop";
   let content;
@@ -2044,7 +2048,7 @@ function renderPadEditor() {
     content = shredder ? shredderWavTab(pad) : isLoop ? loopWavTab(pad, slot) : wavTab(pad, slot);
   } else if (shredder) {
     const visible = padParamsList().filter((p) => p.group === tab && (!p.when || (pad.params[p.when[0]] ?? 0) === p.when[1]));
-    content = [padControls(pad, visible), el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, SHREDDER_HINTS[tab])];
+    content = [padControls(pad, visible), el("p", { class: "muted hint-small", title: FX_APPROX_NOTE }, (slicer ? SLICER_HINTS : SHREDDER_HINTS)[tab])];
   } else {
     const visible = padParamsList().filter((p) => p.group === tab && (!p.when || (pad.params[p.when[0]] ?? 0) === p.when[1]));
     content = [padControls(pad, visible)];
@@ -2062,16 +2066,16 @@ function renderPadEditor() {
   fill(panel,
     el("div", { class: "pad-head" },
       el("span", { class: "pad-title" },
-        el("strong", {}, shredder ? `Shredder: ${baseName(pad.source)}` : `Pad ${padNumber(slot)}: ${baseName(pad.source)}`),
+        el("strong", {}, shredder ? `${typeName}: ${baseName(pad.source)}` : `Pad ${padNumber(slot)}: ${baseName(pad.source)}`),
         selectedPads().length > 1
           ? el("span", { class: "warn" }, `${selectedPads().length} pads selected (${selectedPads().map((p) => padNumber(Number(Object.keys(state.pads).find((k) => state.pads[k] === p)))).join(", ")}): changes apply to all of them. Click a pad without Ctrl to select one again.`)
           : el("span", { class: "muted path" }, sourcePath(pad.source))),
       el("span", {},
-        el("button", { class: "small", title: shredder ? `Play slice ${shredderSelectedSlice() + 1} through the grain engine; a second click stops it` : isLoop ? "Preview the loop with level, pitch, pan, delay and reverb" : "Preview with level, pitch, pan, reverse, start, length, delay and reverb", onclick: () => previewPad(pad) }, "▶"), " ",
+        el("button", { class: "small", title: shredder ? `Play slice ${shredderSelectedSlice() + 1}${slicer ? "" : " through the grain engine"}; a second click stops it` : isLoop ? "Preview the loop with level, pitch, pan, delay and reverb" : "Preview with level, pitch, pan, reverse, start, length, delay and reverb", onclick: () => previewPad(pad) }, "▶"), " ",
         shredder ? null : el("button", { class: "small", title: "Copy pad with all settings (Ctrl+C)", onclick: () => copyPad(slot) }, "Copy"), shredder ? null : " ",
         clipboard ? el("button", { class: "small", title: `Replace this pad with ${clipboardLabel()} (Ctrl+V)`, onclick: () => pastePad(slot) }, "Paste") : null,
         clipboard ? " " : null,
-        el("button", { class: "small", title: shredder ? "Remove the sample from the Shredder" : "Remove the sample from this pad; Paste brings it back (Ctrl+X)", onclick: () => { if (shredder) shredderPlayer.stop(); clearPad(slot); } }, "Clear"))),
+        el("button", { class: "small", title: shredder ? `Remove the sample from the ${typeName}` : "Remove the sample from this pad; Paste brings it back (Ctrl+X)", onclick: () => { if (shredder) slicePlayer().stop(); clearPad(slot); } }, "Clear"))),
     el("div", { class: "tabs" }, tabs.map((name) =>
       el("button", { class: name === tab ? "active" : "", onclick: () => { state.padTab = name; renderPadEditor(); } }, name))),
     ...content,
@@ -2303,6 +2307,7 @@ function selectBuildType(type) {
   renderBuilderFx();
   if (padded && padKind() !== before) {
     shredderPlayer.stop();
+    slicerPlayer.stop();
     padPreview.stop();
     multisamplePlayer.stopAll();
     if (before === "multisample") {
@@ -2321,8 +2326,11 @@ function selectBuildType(type) {
       state.selectedPad = 0;
       state.selectedZone = 0;
       if (sources.length) addMultisampleZones(sources);
-    } else if (padKind() === "shredder") {
-      // A Shredder plays one WAV: the selected pad, or the first one with a sample, becomes its sample
+    } else if ((before === "shredder" || before === "slicer") && (padKind() === "shredder" || padKind() === "slicer")) {
+      // Shredder and Slicer: the WAV and its slices stay
+      state.selectedPad = 0;
+    } else if (padKind() === "shredder" || padKind() === "slicer") {
+      // A Shredder or Slicer plays one WAV: the selected pad, or the first one with a sample, becomes its sample
       const keep = state.pads[state.selectedPad] || PAD_SLOTS_BY_NUMBER.map((s) => state.pads[s]).find(Boolean);
       state.pads = keep ? { 0: { ...keep, slices: [0], start: null, length: null } } : {};
       state.selectedPad = 0;
@@ -3366,7 +3374,7 @@ async function start() {
   setupAudioControls();
   renderBuilderFx();
   const info = await api("GET", "/api/info");
-  const kinds = ["oneshot", "loop", "shredder", "multisample"];
+  const kinds = ["oneshot", "loop", "shredder", "multisample", "slicer"];
   const tables = await Promise.all(kinds.map((kind) => api("GET", "/api/padparams?kind=" + kind)));
   state.padParamsByType = Object.fromEntries(kinds.map((kind, i) => [kind, tables[i]]));
   state.padSelection = new Set();

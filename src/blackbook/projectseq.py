@@ -29,6 +29,7 @@ PAD_TRACKS = {
     "looptrack": ("loopinst", "loop"),
     "granslicertrack": ("granslicer", "shredder"),
     "multisamtrack": ("saminst", "multisample"),
+    "slicertrack": ("slicer", "slicer"),
 }
 LOOP_GROUPS = 8
 
@@ -220,7 +221,7 @@ def pads_of(text: str, track: Track) -> list[dict]:
             "loop_mode": _int(cell.attrs, "loopmodes"),
             "params": padparams.read(cell.attrs, kind),
         }
-        if kind == "shredder":
+        if kind in ("shredder", "slicer"):
             pad["slices"] = slice_positions(body[nxt.start : nxt.end])
         if kind == "loop":
             # Length in ticks the device measured for a loop on Beat # Auto

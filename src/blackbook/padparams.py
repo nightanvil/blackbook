@@ -1,10 +1,11 @@
-"""Per-pad parameters of one-shot, loop, Shredder and multisample patches: XML name, range and display.
+"""Per-pad parameters of one-shot, loop, Shredder, multisample and Slicer patches: XML name, range and display.
 
 XML values are integers. Numeric parameters are shown as xml / scale in the given unit. Ranges follow
 the device manual (blackbox 2 firmware 1.1, one-shot, loop and shredder track). Choice values follow the order
 in the manual. The encodings were confirmed with probe patches saved on the device (one-shot and loop) and with
 probe tracks played on the device (Shredder grains). A Shredder track has one granslicer cell, edited as one pad.
-A multisample track has one saminst cell for all zones, edited as one pad as well.
+A multisample track has one saminst cell for all zones, edited as one pad as well, and so has a Slicer track
+with its slicer cell.
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass, field
 
 from .templates import GRANSLICER_PARAMS, LOOPINST_PARAMS, SAMINST_PARAMS
+from .templates import SLICER_PARAMS as SLICER_CELL
 
 LFO_SHAPES = ["Rev Saw", "Saw", "Triangle", "Pos Tri", "Sine", "Pos Sine", "Square", "Pos Square", "Random"]
 LOOP_QUANT_SIZES = ["8 bars", "4 bars", "2 bars", "1 bar", "1/2", "1/4", "1/8", "1/16", "None"]
@@ -141,7 +143,35 @@ MULTISAMPLE_PARAMS: list[Param] = [
     *ENV_LFO,
 ]
 
-TABLES = {"oneshot": PARAMS, "loop": LOOP_PARAMS, "shredder": SHREDDER_PARAMS, "multisample": MULTISAMPLE_PARAMS}
+SLICER_QUANT_SIZES = [
+    "2 bars", "1 bar", "1/2", "1/2T", "1/4", "1/4T", "1/8", "1/8T", "1/16", "1/16T", "1/32", "1/32T", "1/64", "None",
+]
+
+# Slicer: the pages of the device. Sound has Poly and Beat # where other pad types have the sends; Setup holds Quant,
+# Seq, Act Slice, Launch, Loop and Sync; Play Thru and Scroll sit on the WAV view. Act Slice 0 occurs in older
+# factory patches, the device shows 1 to 128.
+SLICER_PARAMS: list[Param] = [
+    *(p for p in SOUND if p.section != "Sends"),
+    Param("polymodeslice", "Poly", "Sound", "choice", options=["Mono", "Poly 2"], section="Voice"),
+    Param("beatcount", "Beat #", "Sound", "number", 0, 512, 1, 1, "0 = Auto", section="Tempo"),
+    Param("slicerquantsize", "Quant", "Setup", "choice", options=SLICER_QUANT_SIZES),
+    Param("slicestepmode", "Seq", "Setup", "choice", options=["None", "Forward", "Backwards", "Random", "Stagger"]),
+    Param("actslice", "Act Slice", "Setup", "number", 0, 128, 1, 1, ""),
+    Param("samtrigtype", "Launch", "Setup", "choice", options=["Trigger", "Gate", "Toggle"]),
+    Param("loopmode", "Loop", "Setup", "toggle"),
+    Param("slicersync", "Sync", "Setup", "toggle"),
+    *ENV_LFO,
+    Param("playthru", "Play Thru", "WAV", "toggle"),
+    Param("slicescroll", "Scroll", "WAV", "toggle"),
+]
+
+TABLES = {
+    "oneshot": PARAMS,
+    "loop": LOOP_PARAMS,
+    "shredder": SHREDDER_PARAMS,
+    "multisample": MULTISAMPLE_PARAMS,
+    "slicer": SLICER_PARAMS,
+}
 BY_TYPE = {kind: {p.key: p for p in table} for kind, table in TABLES.items()}
 BY_KEY = BY_TYPE["oneshot"]
 DEFAULTS_BY_TYPE = {
@@ -150,6 +180,7 @@ DEFAULTS_BY_TYPE = {
     "shredder": {key: int(value) for key, value in GRANSLICER_PARAMS if key in BY_TYPE["shredder"]},
     # A new multisample plays its notes with Gate, as the factory multisamples do
     "multisample": {key: int(value) for key, value in SAMINST_PARAMS if key in BY_TYPE["multisample"]} | {"samtrigtype": 1},
+    "slicer": {key: int(value) for key, value in SLICER_CELL if key in BY_TYPE["slicer"]},
 }
 DEFAULTS = DEFAULTS_BY_TYPE["oneshot"]
 
@@ -175,7 +206,7 @@ def validate(values: dict[str, int], label: str, kind: str = "oneshot") -> list[
 
 
 def read(attrs: dict[str, str], kind: str = "oneshot") -> dict[str, int]:
-    """Known parameters of a saminst, loopinst or granslicer cell; values that are not integers are left out."""
+    """Known parameters of a saminst, loopinst, granslicer or slicer cell; values that are not integers are left out."""
     result = {}
     for key in BY_TYPE[kind]:
         try:
