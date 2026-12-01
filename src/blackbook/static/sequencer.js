@@ -215,7 +215,13 @@ function fxChanged() { return !!proj.data && JSON.stringify(proj.data.fx) !== pr
 
 function mixChanged(track) { return JSON.stringify(track.mix) !== track.mixOrig; }
 
-function isDirty() { return proj.dirty || (proj.data ? fxChanged() || proj.data.tracks.some((t) => padsChanged(t) || groupsChanged(t) || mixChanged(t)) : false); }
+// Tempo range of the device
+const TEMPO_MIN = 40;
+const TEMPO_MAX = 250;
+
+function tempoChanged() { return !!proj.data && proj.tempo !== proj.data.tempo; }
+
+function isDirty() { return proj.dirty || (proj.data ? fxChanged() || tempoChanged() || proj.data.tracks.some((t) => padsChanged(t) || groupsChanged(t) || mixChanged(t)) : false); }
 
 // Pads as the sequencer plays them: the edited ones while the Pads tab has changes
 function trackPads(track) {
@@ -523,6 +529,7 @@ async function showProjectReload() {
   if (proj.padsOpen) closePads();
   if (proj.data) {
     proj.data.fx = JSON.parse(proj.fxOrig);
+    proj.tempo = proj.data.tempo;
     proj.data.tracks.forEach((t) => { t.padState = null; t.groupState = undefined; t.mix = JSON.parse(t.mixOrig); });
   }
   await showProject(proj.name);
@@ -944,10 +951,16 @@ function playButton(editable) {
 }
 
 function tempoInput() {
-  const tempoIn = el("input", { type: "number", min: 20, max: 300, value: proj.tempo, class: "num", title: "Tempo for playback here; the project tempo on the device is not changed" });
+  const title = `Tempo of the project, ${TEMPO_MIN} to ${TEMPO_MAX} BPM. Playback here follows it at once; Save to card writes it into the project.`;
+  const tempoIn = el("input", { type: "number", min: TEMPO_MIN, max: TEMPO_MAX, step: 1, value: proj.tempo, class: "num", title });
   Object.assign(tempoIn.dataset, { default: String(proj.data.tempo), resetKey: "seq:tempo" });
-  tempoIn.addEventListener("change", () => { proj.tempo = Math.max(20, Math.min(300, Number(tempoIn.value) || 120)); });
-  return el("label", { title: "Tempo for playback here; the project tempo on the device is not changed" }, "BPM ", tempoIn);
+  tempoIn.addEventListener("change", () => {
+    const value = Math.round(Number(tempoIn.value));
+    proj.tempo = Number.isFinite(value) && value > 0 ? Math.max(TEMPO_MIN, Math.min(TEMPO_MAX, value)) : proj.data.tempo;
+    tempoIn.value = String(proj.tempo);
+    renderProjectHead();
+  });
+  return el("label", { title }, "BPM ", tempoIn);
 }
 
 // Transport above the pads: play a sequence of the track while the pads are edited
@@ -1799,20 +1812,23 @@ async function saveProject() {
       if (Object.keys(diff).length) fx[name] = diff;
     }
   }
-  if (!changes.length && !fx) { proj.dirty = false; renderProjectHead(); return; }
+  const tempo = tempoChanged() ? proj.tempo : null;
+  if (!changes.length && !fx && tempo == null) { proj.dirty = false; renderProjectHead(); return; }
   const lines = [`blackbook writes the changes into Projects/${proj.name}/project.xml. Everything else in the project stays as it is.`];
+  if (tempo != null) lines.push("", `Tempo: ${proj.data.tempo} to ${tempo} BPM.`);
   if (fx || changes.some((c) => c.mix)) lines.push("", "Master FX and mixer: only the changed values are written.");
   if (changes.some((c) => c.pads)) lines.push("", "Pads: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patches in Patches are not changed.");
   if (proj.data.autosave) lines.push("", `The autosave copy (${proj.name} - autosave) is not changed. If the device loads the autosave, the changes are not in it.`);
   lines.push("", "If the project is open on the blackbox, load it again there after the card is back in the device. A snapshot is taken before and after, if the backup is set up.");
   if (!(await confirmDialog("Save the project to the card?", lines.join("\n"), "Save"))) return;
   try {
-    await api("PUT", "/api/project/sequences", { name: proj.name, tracks: changes, fx });
+    await api("PUT", "/api/project/sequences", { name: proj.name, tracks: changes, fx, tempo });
     toast("Saved to the card");
     proj.dirty = false;
     if (proj.padsOpen) closePads();
     // The saved state is the new reference, so the project reloads from the card
     proj.fxOrig = JSON.stringify(proj.data.fx);
+    proj.data.tempo = proj.tempo;
     proj.data.tracks.forEach((t) => { t.padState = null; t.groupState = undefined; t.mixOrig = JSON.stringify(t.mix); });
     await showProject(proj.name);
     loadProjects();

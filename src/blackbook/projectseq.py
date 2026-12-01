@@ -186,6 +186,8 @@ FX_RANGES = {
     },
     "reverb": {"decay": (0, 1000), "predelay": (0, 1000), "damping": (0, 1000)},
 }
+# Project tempo in BPM, the range the device allows
+TEMPO_RANGE = (40, 250)
 MIX_RANGES = {"trkgain": (-96000, 12000), "trkpan": (-1000, 1000), "trkfx1send": (0, 1000), "trkfx2send": (0, 1000)}
 
 
@@ -386,7 +388,21 @@ def apply_master_fx(text: str, fx: dict) -> str:
     return text[: master.start] + body + text[master.end:]
 
 
-def apply_changes(text: str, changes: list[TrackChange], fx: dict | None = None) -> str:
+def apply_tempo(text: str, tempo: int) -> str:
+    """Set globtempo in the params of the mastrack."""
+    master = next((t for t in tracks(text) if t.type == "mastrack"), None)
+    if master is None:
+        raise SequenceError("project without master track")
+    value = _check(tempo, *TEMPO_RANGE, "tempo")
+    body = text[master.start:master.end]
+    p = PARAMS_RE.search(body)
+    if p is None:
+        raise SequenceError("master track without params")
+    body = body[: p.start()] + set_attrs(p.group(), {"globtempo": value}) + body[p.end():]
+    return text[: master.start] + body + text[master.end:]
+
+
+def apply_changes(text: str, changes: list[TrackChange], fx: dict | None = None, tempo: int | None = None) -> str:
     newline = "\r\n" if "\r\n" in text else "\n"
     by_index = {t.index: t for t in tracks(text)}
     # From the last track to the first, so earlier offsets stay valid
@@ -427,6 +443,8 @@ def apply_changes(text: str, changes: list[TrackChange], fx: dict | None = None)
         text = text[: track.start] + body + text[track.end:]
     if fx:
         text = apply_master_fx(text, fx)
+    if tempo is not None:
+        text = apply_tempo(text, tempo)
     return text
 
 

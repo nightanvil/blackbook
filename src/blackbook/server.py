@@ -197,6 +197,8 @@ class ProjectChangeIn(BaseModel):
     tracks: list[TrackChangeIn] = Field(default_factory=list)
     # Master effects {"delay": {...}, "reverb": {...}}; None leaves them untouched
     fx: dict[str, dict[str, int]] | None = None
+    # Project tempo in BPM; None leaves it untouched
+    tempo: int | None = None
 
 
 class RelinkIn(BaseModel):
@@ -1698,7 +1700,7 @@ def create_app(
 
     @app.put("/api/project/sequences")
     def project_sequences(body: ProjectChangeIn) -> dict:
-        """Write MIDI channels, sequences, pads, mixer values and master effects into a project.xml."""
+        """Write MIDI channels, sequences, pads, mixer values, master effects and the tempo into a project.xml."""
         if not active_present():
             raise HTTPException(409, "card not connected")
         xml_path = project_xml(body.name)
@@ -1720,7 +1722,7 @@ def create_app(
                 groups = [{"cellname": g.name, "lgmask": g.mask, "quantsizeseq": g.quant} for g in loop_groups]
             changes.append(projectseq.TrackChange(t.index, t.midiinchan, t.midioutchan, t.sequences, pad_updates, groups, t.mix))
         try:
-            new_text = projectseq.apply_changes(text, changes, body.fx)
+            new_text = projectseq.apply_changes(text, changes, body.fx, body.tempo)
         except (projectseq.SequenceError, KeyError, TypeError) as exc:
             raise HTTPException(400, f"cannot write the changes: {exc}") from exc
         if new_text == text and not copies:

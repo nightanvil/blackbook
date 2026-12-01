@@ -262,3 +262,14 @@ def test_save_patch_needs_every_sample(card: Path, tmp_path: Path, monkeypatch) 
         assert client.post("/api/project/save-patch", json={**body, "apply": True}).status_code == 409
         assert client.post("/api/project/save-patch", json={**body, "patch_name": "a/b"}).status_code == 400
     assert not (card / "UserPatches" / "OneShots" / "Broken").exists()
+
+
+def test_apply_tempo() -> None:
+    text = PROJECT.lstrip("﻿")
+    new = projectseq.apply_changes(text, [], None, 150)
+    assert projectseq.read_project(new)["tempo"] == 150
+    assert 'globtempo="150" swing="55" maingain="-6000"' in new
+    assert new.replace('globtempo="150"', 'globtempo="123"') == text
+    for wrong in (39, 251):
+        with pytest.raises(projectseq.SequenceError):
+            projectseq.apply_changes(text, [], None, wrong)
