@@ -134,7 +134,7 @@ function projState() {
   return JSON.stringify({
     fx: proj.data.fx,
     tracks: proj.data.tracks.map((t) => ({
-      sequences: t.sequences, midiinchan: t.midiinchan, midioutchan: t.midioutchan, midiChanged: !!t.midiChanged, mix: t.mix,
+      sequences: t.sequences, midiinchan: t.midiinchan, midioutchan: t.midioutchan, midiChanged: !!t.midiChanged, mix: t.mix, unloaded: !!t.unloaded,
       pads: padsChanged(t) ? t.padState : null,
       groups: groupsChanged(t) ? t.groupState : undefined,
     })),
@@ -187,6 +187,10 @@ function historyGo(delta) {
     builderRenderPads();
   }
   Object.assign(proj, { selected: null, sel: new Set(), euclid: null, human: null });
+  if (currentTrack() && currentTrack().unloaded) {
+    const live = proj.data.tracks.findIndex((t) => !t.unloaded);
+    if (live >= 0) { proj.track = live; proj.slot = playSlot(currentTrack()); }
+  }
   proj.dirty = proj.history[pos] !== proj.initialState;
   renderProjectHead();
   renderTracks();
@@ -433,7 +437,7 @@ function renderProjectFx(box) {
     renderProjectFx(box);
     toast("Master FX of Build loaded; Save to card writes them into the project");
   };
-  const mixRows = proj.data.tracks.map((t) => el("div", { class: "fx-mixrow", style: `--track:${TRACK_COLORS[t.position]}` },
+  const mixRows = proj.data.tracks.filter((t) => !t.unloaded).map((t) => el("div", { class: "fx-mixrow", style: `--track:${TRACK_COLORS[t.position]}` },
     el("span", { class: "fx-trackname" }, `${t.position + 1} ${t.name || "Track"}`),
     el("div", { class: "pad-form" }, MIX_CONTROLS.map((def) => fxControl(def, t.mix, {}, (key, xml, final) => {
       t.mix[key] = xml;
@@ -749,13 +753,9 @@ async function clearTrackSequences(index) {
 }
 
 async function unloadTrack(index, position) {
-  if (isDirty()) {
-    await showMessage("Save first", "This project has unsaved changes. Save them to the card or discard them before you unload a patch.");
-    return;
-  }
   const track = proj.data.tracks[index];
   const answer = await showMessage(`Unload track ${position + 1}?`,
-    `The patch ${track.name || ""} and all sequences of track ${position + 1} are removed from the project; the slot is empty afterwards and + Add patch fills it again. The patch in Patches and the samples on the card stay. Save the track as a user patch first to keep its sounds and sequences.\n\nA snapshot is taken before and after, if the backup is set up. Load the project again on the blackbox afterwards.`,
+    `The patch ${track.name || ""} and all sequences of track ${position + 1} are removed from the project; the slot is empty afterwards and + Add patch fills it again. The patch in Patches and the samples on the card stay. Nothing is written until Save to card; undo (Ctrl+Z) brings the track back before that. Save the track as a user patch first to keep its sound and sequences.`,
     [{ label: "Cancel", value: null }, { label: "Save patch ...", value: "save" }, { label: "Unload", value: "unload", primary: true }]);
   if (!answer) return;
   if (answer === "save") {
@@ -763,14 +763,18 @@ async function unloadTrack(index, position) {
     if (!(await confirmDialog(`Unload track ${position + 1}?`, "The track was saved as a patch. Unload it from the project now?", "Unload"))) return;
   }
   seqPlayer.stop();
-  try {
-    await api("POST", "/api/project/unload-track", { name: proj.name, index: track.index });
-    toast(`Track ${position + 1} unloaded`);
-    proj.dirty = false;
-    proj.data = null;
-    await showProject(proj.name);
-    loadProjects();
-  } catch (err) { toast(err.message, true); }
+  if (proj.padsOpen) closePads();
+  track.unloaded = true;
+  if (proj.track === index) {
+    const live = proj.data.tracks.findIndex((t) => !t.unloaded);
+    proj.track = live >= 0 ? live : index;
+    selectOnly(null);
+    Object.assign(proj, { euclid: null, human: null });
+    proj.slot = playSlot(currentTrack());
+  }
+  markDirty();
+  renderTracks();
+  renderProjectBody();
 }
 
 function renderTracks() {
@@ -783,6 +787,10 @@ function renderTracks() {
     if (i == null) {
       return el("div", { class: "bb-track empty", title: "Empty track: add a patch" },
         el("button", { class: "bb-add", onclick: () => choosePatch(null, pos) }, "+ Add patch"));
+    }
+    if (tracks[i].unloaded) {
+      return el("div", { class: "bb-track empty", title: "Unloaded; Save to card writes it, undo (Ctrl+Z) brings the track back" },
+        el("span", { class: "muted" }, "Unloaded, not saved yet"));
     }
     const t = tracks[i];
     const inSel = midiOptions(t.midiinchan);
@@ -1147,7 +1155,7 @@ const BLACK_KEYS = new Set([1, 3, 6, 8, 10]);
 function isPiano(track) { return !!track && PIANO_TRACKS.has(track.type); }
 function seqEditable(track) { return !!track && (track.type === "samtrack" || isPiano(track)); }
 // Tracks the player can play: sequences of one-shot and pitched tracks, loop groups of loop tracks
-function seqPlayable(track) { return seqEditable(track) || (!!track && track.type === "looptrack"); }
+function seqPlayable(track) { return !!track && !track.unloaded && (seqEditable(track) || track.type === "looptrack"); }
 
 // The eight loop groups of a loop track as they are now; null groups follow the top row as on the device
 function trackLoopGroups(track) {
@@ -2120,6 +2128,7 @@ async function saveProject() {
     const pads = padsChanged(t);
     const groups = groupsChanged(t);
     const mix = mixChanged(t);
+    if (t.unloaded) return null;
     if (!sequences.length && !t.midiChanged && !pads && !groups && !mix) return null;
     const change = { index: t.index, sequences };
     if (mix) {
@@ -2162,16 +2171,18 @@ async function saveProject() {
     }
   }
   const tempo = tempoChanged() ? proj.tempo : null;
-  if (!changes.length && !fx && tempo == null) { proj.dirty = false; renderProjectHead(); return; }
+  const unload = proj.data.tracks.filter((t) => t.unloaded).map((t) => t.index);
+  if (!changes.length && !fx && tempo == null && !unload.length) { proj.dirty = false; renderProjectHead(); return; }
   const lines = [`blackbook writes the changes into Projects/${proj.name}/project.xml. Everything else in the project stays as it is.`];
   if (tempo != null) lines.push("", `Tempo: ${proj.data.tempo} to ${tempo} BPM.`);
+  if (unload.length) lines.push("", `Unloaded: ${proj.data.tracks.filter((t) => t.unloaded).map((t) => `track ${t.position + 1}${t.name ? " (" + t.name + ")" : ""}`).join(", ")}. The patch and its sequences are removed from the project, the slot is empty afterwards.`);
   if (fx || changes.some((c) => c.mix)) lines.push("", "Master FX and mixer: only the changed values are written.");
   if (changes.some((c) => c.pads)) lines.push("", "Pads: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patches in Patches are not changed.");
   if (proj.data.autosave) lines.push("", `The autosave copy (${proj.name} - autosave) is not changed. If the device loads the autosave, the changes are not in it.`);
   lines.push("", "If the project is open on the blackbox, load it again there after the card is back in the device. A snapshot is taken before and after, if the backup is set up.");
   if (!(await confirmDialog("Save the project to the card?", lines.join("\n"), "Save"))) return;
   try {
-    await api("PUT", "/api/project/sequences", { name: proj.name, tracks: changes, fx, tempo });
+    await api("PUT", "/api/project/sequences", { name: proj.name, tracks: changes, fx, tempo, unload });
     toast("Saved to the card");
     proj.dirty = false;
     if (proj.padsOpen) closePads();
@@ -2213,7 +2224,7 @@ function seqOfTrack(track) {
 function projectPlayButton() {
   const playing = seqPlayer.playing && seqPlayer.project;
   const tracks = proj.data ? proj.data.tracks.filter(seqPlayable) : [];
-  const skipped = proj.data ? proj.data.tracks.filter((t) => !seqPlayable(t)) : [];
+  const skipped = proj.data ? proj.data.tracks.filter((t) => !t.unloaded && !seqPlayable(t)) : [];
   const list = tracks.map((t) => {
     if (t.type === "looptrack") {
       const on = [...loopBank(t)].sort((a, b) => a - b).map(padNumber);

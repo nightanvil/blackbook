@@ -72,7 +72,6 @@ WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 CARD_WRITES = {
     "/api/build/apply": "saving a patch",
     "/api/project/change-patch": "changing a patch in a project",
-    "/api/project/unload-track": "unloading a patch from a project track",
     "/api/project/save-patch": "saving a track as a patch",
     "/api/project/sequences": "saving a project",
     "/api/sample/rename": "renaming a sample",
@@ -187,11 +186,6 @@ class ChangePatchIn(BaseModel):
     apply: bool = False
 
 
-class UnloadTrackIn(BaseModel):
-    name: str  # project
-    index: int  # track in the file
-
-
 class SavePatchIn(BaseModel):
     name: str  # project
     index: int  # track in the file
@@ -207,6 +201,8 @@ class ProjectChangeIn(BaseModel):
     fx: dict[str, dict[str, int]] | None = None
     # Project tempo in BPM; None leaves it untouched
     tempo: int | None = None
+    # Tracks (file index) to remove, written together with the other changes
+    unload: list[int] = Field(default_factory=list)
 
 
 class RelinkIn(BaseModel):
@@ -1703,27 +1699,6 @@ def create_app(
         snapshots.after_write(what)
         return summary
 
-    @app.post("/api/project/unload-track")
-    def project_unload_track(body: UnloadTrackIn) -> dict:
-        """Remove a track with its sequences from a project; the slot is empty afterwards."""
-        if not active_present():
-            raise HTTPException(409, "card not connected")
-        xml_path = project_xml(body.name)
-        raw = xml_path.read_bytes()
-        bom = raw.startswith(b"\xef\xbb\xbf")
-        try:
-            text = projectseq.unload_track(raw.decode("utf-8-sig"), body.index)
-        except projectseq.SequenceError as exc:
-            raise HTTPException(400, str(exc)) from exc
-        what = f"unloading track {body.index} of project {body.name}"
-        snapshots.before_write(what)
-        backup.save(xml_path)
-        tmp = xml_path.with_name(xml_path.name + ".blackbook-tmp")
-        tmp.write_bytes((b"\xef\xbb\xbf" if bom else b"") + text.encode("utf-8"))
-        tmp.replace(xml_path)
-        snapshots.after_write(what)
-        return {"ok": True}
-
     @app.post("/api/project/save-patch")
     def project_save_patch(body: SavePatchIn) -> dict:
         """Save a project track as a user patch, as Save Patch on the device: the track with its sequences,
@@ -1839,6 +1814,8 @@ def create_app(
             )
         try:
             new_text = projectseq.apply_changes(text, changes, body.fx, body.tempo)
+            for index in sorted(set(body.unload), reverse=True):
+                new_text = projectseq.unload_track(new_text, index)
         except (projectseq.SequenceError, KeyError, TypeError) as exc:
             raise HTTPException(400, f"cannot write the changes: {exc}") from exc
         if new_text == text and not copies:

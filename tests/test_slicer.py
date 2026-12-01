@@ -133,6 +133,8 @@ def test_project_slicer_track(card: Path, tmp_path: Path) -> None:
         assert '<modsource dest="pitch" src="lfo" slot="0" amount="100"/>' in text
         assert projectseq.read_project(text)["tracks"][0]["pads"][0]["slices"] == [0, 1000, 3000]
         assert 'pitch="37"' in text
+        client.put("/api/project/sequences", json={"name": "Chop", "tracks": [], "unload": [0]}).raise_for_status()
+        assert "slicertrack" not in (project / "project.xml").read_text(encoding="utf-8-sig")
 
 
 def test_slicer_templates() -> None:
