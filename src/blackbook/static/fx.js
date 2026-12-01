@@ -615,8 +615,8 @@ function fxPanel(fx, onChange, redraw, resetPrefix) {
     dials.forEach((c) => { if (c.tagName === "LABEL") c.classList.add("enc"); });
     return el("section", { class: "psection" }, el("h4", {}, title),
       el("div", { class: "psection-body" },
-        switches.length ? el("div", { class: "pad-form" }, switches) : null,
-        el("div", { class: "pad-form fx-dials" }, dials)));
+        el("div", { class: "pad-form fx-dials" }, dials),
+        switches.length ? el("div", { class: "pad-form fx-switches" }, switches) : null));
   };
   return el("div", { class: "psections fx-groups", title: FX_APPROX_NOTE }, group("delay", "Delay"), group("reverb", "Reverb"));
 }

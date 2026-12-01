@@ -41,6 +41,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Changed
 
+- Master FX (Build and the FX tab of projects): Delay and Reverb are panels like the sections of the pad editor. Each control has its name and unit on one line, so the knobs of both panels sit on one level; the switches of the delay (Beat Sync, Ping Pong, Filter) are below its knobs, and the note value of a synced delay shows in full.
 - Shredder: Delay and Reverb are gone from the Sound tab. A Shredder has no pad sends on the device; it reaches the master effects only through the track sends of the mixer. Values in existing files stay as they are.
 - Envelope graph in the pad editor: times rise with the cube of the value as on the device (attack 20 % is 72 ms, not 1.8 s), and attack, decay and release follow the measured curve shapes instead of straight lines.
 - Browser playback: the pad level plays silent at -60 dB and below and at +11.25 dB at the top value of +12 dB, as on the device. Delay feedback 100 % repeats the echoes without end until playback stops (Esc), as on the device.
