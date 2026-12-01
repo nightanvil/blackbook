@@ -86,6 +86,8 @@ ENV_LFO = [
 PARAMS: list[Param] = [
     *SOUND,
     Param("reverse", "Reverse", "Setup", "toggle"),
+    Param("loopmodes", "Loop", "Setup", "choice", options=["None", "Forward", "Bidirect"]),
+    Param("loopfadeamt", "Fade", "Setup", "number"),
     LAUNCH,
     POLY,
     Param("chokegrp", "Choke Grp", "Setup", "choice", options=["None", "A", "B", "C", "D"]),

@@ -272,3 +272,15 @@ def test_ui_files_are_revalidated(card, tmp_path, monkeypatch) -> None:
         assert client.get("/static/sequencer.js").headers["cache-control"] == "no-cache"
         assert client.get("/").headers["cache-control"] == "no-cache"
         assert client.get("/api/audio", params={"src": "card:Samples/Pack/BD.wav"}).headers["cache-control"] == "no-cache"
+
+
+def test_oneshot_loop_and_fade_are_written(card: Path, tmp_path: Path) -> None:
+    c = Card(card)
+    pack = card / "Samples" / "Pack"
+    pad = builder.Pad(pack / "BD.wav", params={"loopmodes": 2, "loopfadeamt": 250})
+    plan = builder.plan_oneshot(c, builder.OneShotSpec(name="Looped", tags=[], pads={0: pad}))
+    assert plan.ok, plan.errors
+    builder.apply(c, plan, Backup(tmp_path / "backups", c.root))
+    cells = parse(card / "UserPatches" / "OneShots" / "Looped" / "patch.xml").find("./session/track").findall("cell")
+    inst = next(c.find("params") for c in cells if c.find("params").get("celldisppos") == "0")
+    assert inst.get("loopmodes") == "2" and inst.get("loopfadeamt") == "250"

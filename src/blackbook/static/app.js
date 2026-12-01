@@ -2199,12 +2199,13 @@ function beatHelper(pad, slot) {
 function loopWavTab(pad, slot) {
   const canvas = el("canvas", { class: "pad-wave" });
   const info = el("span", { class: "muted" }, "Reading the file ...");
-  const view = new WaveView(canvas, { mode: "select", snap: () => false });
+  const view = new WaveView(canvas, { mode: "select", snap: () => false, beats: pad.params.beatcount || 0 });
   loadPcm(pad.source).then(({ rate, channels }) => {
     if (state.pads[slot] !== pad) return;
     view.setAudio(channels, rate);
     view.draw();
-    info.textContent = `${view.frames} frames, ${fmtTime(view.frames, rate)}`;
+    const beats = pad.params.beatcount || 0;
+    info.textContent = `${view.frames} frames, ${fmtTime(view.frames, rate)}` + (beats ? `, ${beats} beats (${((beats * 60) / (view.frames / rate)).toFixed(1)} BPM)` : "");
   }).catch((err) => { info.textContent = err.message; info.className = "err"; });
   const loop = el("input", { type: "checkbox", checked: (pad.params.loopmode ?? 1) === 1,
     onchange: (ev) => { pad.params.loopmode = ev.target.checked ? 1 : 0; fxRefreshVoices(); } });
@@ -2219,7 +2220,7 @@ function loopWavTab(pad, slot) {
       el("button", { class: "small", onclick: () => openAudioEditor(pad.source, { slot }) }, "Edit audio ..."),
       info),
     canvas,
-    el("p", { class: "muted hint-small" }, "A loop pad always plays the whole file, as on the device. Edit audio trims, fades and normalizes the WAV; Beat # in Setup tells the device how many beats the file covers."),
+    el("p", { class: "muted hint-small" }, "A loop pad always plays the whole file, as on the device. Edit audio trims, fades and normalizes the WAV; Beat # in Setup tells the device how many beats the file covers; the lines show these beats, a number marks every bar."),
   ];
 }
 

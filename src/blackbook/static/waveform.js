@@ -24,6 +24,8 @@ class WaveView {
     this.markers = options.markers || null;
     // Loop points { start, end } in region mode, dragged at their handles at the bottom
     this.loop = options.loop || null;
+    // Beats the whole file covers; draws a grid with a stronger line every fourth beat
+    this.beats = options.beats || 0;
     this.selectedMarker = null;
     this.drag = null;
     // Window listeners exist only while dragging, so discarded views leave nothing behind
@@ -299,6 +301,21 @@ class WaveView {
       }
     }
 
+    if (this.beats > 0 && this.frames > 0) {
+      ctx.font = "10px sans-serif";
+      ctx.textBaseline = "top";
+      for (let i = 0; i < this.beats; i++) {
+        const x = Math.round(this.xOf((i * this.frames) / this.beats));
+        if (x < -20 || x > w + 2) continue;
+        const bar = i % 4 === 0;
+        ctx.fillStyle = bar ? "rgba(255,255,255,0.35)" : "rgba(255,255,255,0.15)";
+        ctx.fillRect(x, 0, 1, h);
+        if (bar) {
+          ctx.fillStyle = "rgba(255,255,255,0.6)";
+          ctx.fillText(String(i / 4 + 1), x + 3, 1);
+        }
+      }
+    }
     if (this.region) {
       ctx.fillStyle = "#fff";
       for (const f of [this.region.start, this.region.end]) {
