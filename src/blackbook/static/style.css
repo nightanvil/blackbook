@@ -829,7 +829,10 @@ input[type="number"]:focus { cursor: text; }
 .fx-head h3 { margin: 0; font-size: 14px; }
 .fx-head label.inline { display: flex; align-items: center; gap: 4px; font-size: 12px; color: var(--muted); }
 .fx-head .num { width: 64px; }
-.fx-groups { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); gap: 12px 24px; margin-top: 8px; }
+.fx-groups { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 24px; margin-top: 8px; }
+.fx-group .pad-form { align-items: flex-start; gap: 14px 20px; }
+.fx-group .pad-form .plabel { white-space: nowrap; }
+.fx-group .pad-form label.check { margin-top: 32px; }
 .fx-group h4 { margin: 0 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); font-weight: 600; }
 .fx-mixrow { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
 .fx-mixrow:first-of-type { border-top: none; }
