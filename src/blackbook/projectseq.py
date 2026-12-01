@@ -12,13 +12,23 @@ import re
 from dataclasses import dataclass, field
 
 from . import padparams
-from .patchedit import cells, edit_loop_groups, edit_oneshot, parse_attrs, set_attrs, slice_positions
+from .patchedit import (
+    cells,
+    edit_loop_groups,
+    edit_multisample,
+    edit_oneshot,
+    parse_attrs,
+    set_attrs,
+    slice_positions,
+    zone_cells,
+)
 
 # Track types whose pads blackbook edits in a project, with their instrument cell and parameter table
 PAD_TRACKS = {
     "samtrack": ("saminst", "oneshot"),
     "looptrack": ("loopinst", "loop"),
     "granslicertrack": ("granslicer", "shredder"),
+    "multisamtrack": ("saminst", "multisample"),
 }
 LOOP_GROUPS = 8
 
@@ -150,15 +160,49 @@ def read_sequence(cell_text: str) -> dict:
     }
 
 
-def pads_of(text: str, track: Track) -> list[dict]:
-    """Pads of a one-shot, loop or Shredder track: position, file reference, window and sound parameters.
+def zones_of(text: str) -> list[dict]:
+    """Zones of a multisample track or patch: cell index, file reference, mapping, window and loop points."""
+    zones = []
+    for index, cell in enumerate(zone_cells(text)):
+        a = cell.attrs
+        filename = a.get("filename", "")
+        if not filename or filename.endswith("\\"):
+            continue
+        zones.append(
+            {
+                "cell": index,
+                "filename": filename,
+                "root": _int(a, "rootnote", 60),
+                "key_low": _int(a, "keyrangebottom"),
+                "key_high": _int(a, "keyrangetop", 127),
+                "vel_low": _int(a, "velrangebottom"),
+                # Factory patches store 128 as upper bound of the top layer
+                "vel_high": min(_int(a, "velrangetop", 127), 127),
+                "vel_root": _int(a, "velroot", 64),
+                "start": _int(a, "samstart"),
+                "length": _int(a, "samlen"),
+                "loop_start": _int(a, "loopstart"),
+                "loop_end": _int(a, "loopend"),
+            }
+        )
+    return zones
 
-    A Shredder track has one pad at position 0 with the slice positions of its WAV.
+
+def pads_of(text: str, track: Track) -> list[dict]:
+    """Pads of a one-shot, loop, Shredder or multisample track: position, file reference, window and sound parameters.
+
+    A Shredder track has one pad at position 0 with the slice positions of its WAV. A multisample track has one
+    pad at position 0 with its zones.
     """
     if track.type not in PAD_TRACKS:
         return []
     inst_type, kind = PAD_TRACKS[track.type]
     body = text[track.start:track.end]
+    if kind == "multisample":
+        inst = next((c for c in cells(body) if c.type == inst_type), None)
+        params = padparams.read(inst.attrs, kind) if inst else {}
+        return [{"slot": 0, "filename": "", "start": 0, "length": 0, "loop_mode": 0, "params": params,
+                 "zones": zones_of(body)}]
     all_cells = cells(body)
     pads: list[dict] = []
     for i, cell in enumerate(all_cells):
@@ -388,6 +432,9 @@ class TrackChange:
     groups: list[dict] | None = None
     # Mixer values of the track (MIX_RANGES); None leaves them
     mix: dict[str, int] | None = None
+    # Multisample tracks: (saminst values, zone cell index to new values, new zone cells), as
+    # patchedit.edit_multisample takes them; None leaves the zones
+    zones: tuple[dict, dict[int, dict], list[dict]] | None = None
 
 
 def _checked_values(values: dict, ranges: dict[str, tuple[int, int]], what: str) -> dict[str, int]:
@@ -447,6 +494,14 @@ def apply_changes(text: str, changes: list[TrackChange], fx: dict | None = None,
         body = text[track.start:track.end]
         for seq in change.sequences:
             body = write_sequence(body, seq, newline)
+        if change.zones is not None:
+            if track.type != "multisamtrack":
+                raise SequenceError(f"track {change.index} is not a multisample track")
+            body, errors = edit_multisample(body, *change.zones)
+            if errors:
+                raise SequenceError("; ".join(errors))
+            if newline == "\r\n":
+                body = re.sub(r"(?<!\r)\n", "\r\n", body)
         if change.pad_updates or change.groups is not None:
             if track.type not in PAD_TRACKS:
                 raise SequenceError(f"track {change.index} is not a one-shot, loop or Shredder track")

@@ -346,12 +346,36 @@ td input { width: 60px; padding: 3px 6px; }
 
 .ms-tools { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
 .ms-tools label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-.dropzone { border: 1px dashed var(--line); border-radius: var(--radius); padding: 8px; min-height: 120px; }
 
 .keyboard { position: relative; height: 56px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .keyboard .zone { position: absolute; top: 0; height: 100%; border-left: 1px solid var(--bg); opacity: 0.85; }
 .keyboard .root { position: absolute; bottom: 0; width: 2px; height: 30%; background: var(--text); }
 .keyboard .oct { position: absolute; top: 2px; font-size: 10px; color: var(--muted); }
+
+/* Multisample: zone map, keys and zone list in the pad grid */
+.ms-area { display: flex; flex-direction: column; gap: 8px; padding: 8px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--panel); min-height: 96px; }
+.ms-area.over { outline: 2px dashed var(--accent); }
+.ms-tools .small { align-self: end; }
+.ms-board { display: flex; flex-direction: column; }
+.ms-map { height: 72px; border-bottom-left-radius: 0; border-bottom-right-radius: 0; cursor: pointer; }
+.ms-map .zone { transition: box-shadow .25s; }
+.ms-map .zone.selected { outline: 2px solid var(--text); outline-offset: -2px; opacity: 1; z-index: 1; }
+.ms-map .zone.missing { background-image: repeating-linear-gradient(45deg, transparent 0 4px, rgba(0,0,0,.35) 4px 8px); }
+.ms-map .zone.on { box-shadow: 0 0 0 1px var(--track, var(--accent)), 0 0 10px var(--track, var(--accent)); opacity: 1; transition: none; }
+.ms-keys { display: grid; grid-template-columns: repeat(128, minmax(0, 1fr)); height: 22px; border: 1px solid var(--line); border-top: none; border-radius: 0 0 var(--radius) var(--radius); overflow: hidden; touch-action: none; }
+.ms-key { background: #e8e8e8; border-right: 1px solid #999; cursor: pointer; }
+.ms-key.black { background: #2a2a2a; }
+.ms-key.on { background: var(--track, var(--accent)); }
+.ms-list { max-height: 260px; overflow: auto; }
+.ms-table { width: 100%; font-size: 12px; border-collapse: collapse; }
+.ms-table th { text-align: left; color: var(--muted); font-weight: normal; }
+.ms-table td, .ms-table th { padding: 3px 6px; }
+.ms-table tbody tr { cursor: pointer; }
+.ms-table tbody tr.selected { background: color-mix(in srgb, var(--accent) 16%, transparent); }
+.ms-table tbody tr.on td:first-child { box-shadow: inset 3px 0 0 var(--track, var(--accent)); }
+.ms-table tbody tr.missing .ms-file { color: var(--err); }
+.ms-file { word-break: break-all; }
+.ms-mapping .num { width: 70px; }
 
 /* Projects */
 .table-wrap { padding: 16px 20px; overflow: auto; width: 100%; }

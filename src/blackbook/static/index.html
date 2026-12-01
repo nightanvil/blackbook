@@ -143,29 +143,6 @@
         <div id="b-loopgroups" class="panel" hidden></div>
         <div id="b-masterfx" class="panel fx-panel" hidden></div>
 
-        <div id="b-multisample" hidden>
-          <div class="ms-tools">
-            <label>Gaps
-              <select id="ms-gap">
-                <option value="split">split between samples</option>
-                <option value="up">extend upwards</option>
-                <option value="down">extend downwards</option>
-              </select>
-            </label>
-            <button id="ms-add-folder">Add all WAVs of current folder</button>
-            <button id="ms-remap">Recalculate key ranges</button>
-            <button id="ms-clear">Clear</button>
-          </div>
-          <div id="ms-keyboard" class="keyboard"></div>
-          <div id="ms-drop" class="dropzone">
-            <table id="ms-table">
-              <thead><tr><th>File</th><th>Root</th><th>Keys</th><th>Velocity</th><th></th></tr></thead>
-              <tbody></tbody>
-            </table>
-            <p id="ms-empty" class="muted">Drop WAVs here.</p>
-          </div>
-        </div>
-
         <div class="panel">
           <div class="label">Tags</div>
           <div id="b-tags" class="chips"></div>
@@ -319,6 +296,7 @@
   <script src="/static/fx.js"></script>
   <script src="/static/app.js"></script>
   <script src="/static/shredder.js"></script>
+  <script src="/static/multisample.js"></script>
   <script src="/static/sequencer.js"></script>
   <script src="/static/samples.js"></script>
 </body>

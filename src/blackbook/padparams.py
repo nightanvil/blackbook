@@ -1,9 +1,10 @@
-"""Per-pad parameters of one-shot, loop and Shredder patches: XML name, range and display.
+"""Per-pad parameters of one-shot, loop, Shredder and multisample patches: XML name, range and display.
 
 XML values are integers. Numeric parameters are shown as xml / scale in the given unit. Ranges follow
 the device manual (blackbox 2 firmware 1.1, one-shot, loop and shredder track). Choice values follow the order
 in the manual. The encodings were confirmed with probe patches saved on the device (one-shot and loop) and with
 probe tracks played on the device (Shredder grains). A Shredder track has one granslicer cell, edited as one pad.
+A multisample track has one saminst cell for all zones, edited as one pad as well.
 """
 
 from __future__ import annotations
@@ -127,13 +128,28 @@ SHREDDER_PARAMS: list[Param] = [
     Param("slicescroll", "Scroll", "WAV", "toggle"),
 ]
 
-TABLES = {"oneshot": PARAMS, "loop": LOOP_PARAMS, "shredder": SHREDDER_PARAMS}
+# Multisample: one saminst cell for every zone. The Effects page of the device holds Poly instead of the sends,
+# so a multisample has no Delay and Reverb of its own. Setup as on the device: Reverse, Loop, Fade, Launch, Interp.
+MULTISAMPLE_PARAMS: list[Param] = [
+    *(p for p in SOUND if p.section != "Sends"),
+    Param("polymode", "Poly", "Sound", "choice", options=POLY.options, section="Voice"),
+    Param("reverse", "Reverse", "Setup", "toggle"),
+    Param("loopmodes", "Loop", "Setup", "choice", options=["None", "Forward", "Bidirect"]),
+    Param("loopfadeamt", "Fade", "Setup", "number"),
+    LAUNCH,
+    Param("interpqual", "Interp", "Setup", "choice", options=["Normal", "HighQ"]),
+    *ENV_LFO,
+]
+
+TABLES = {"oneshot": PARAMS, "loop": LOOP_PARAMS, "shredder": SHREDDER_PARAMS, "multisample": MULTISAMPLE_PARAMS}
 BY_TYPE = {kind: {p.key: p for p in table} for kind, table in TABLES.items()}
 BY_KEY = BY_TYPE["oneshot"]
 DEFAULTS_BY_TYPE = {
     "oneshot": {key: int(value) for key, value in SAMINST_PARAMS if key in BY_TYPE["oneshot"]},
     "loop": {key: int(value) for key, value in LOOPINST_PARAMS if key in BY_TYPE["loop"]},
     "shredder": {key: int(value) for key, value in GRANSLICER_PARAMS if key in BY_TYPE["shredder"]},
+    # A new multisample plays its notes with Gate, as the factory multisamples do
+    "multisample": {key: int(value) for key, value in SAMINST_PARAMS if key in BY_TYPE["multisample"]} | {"samtrigtype": 1},
 }
 DEFAULTS = DEFAULTS_BY_TYPE["oneshot"]
 

@@ -208,7 +208,7 @@ document.addEventListener("keydown", (ev) => {
 
 // ---------- pads of a one-shot or loop track, edited with the pad grid and pad editor of the builder ----------
 
-const TRACK_KINDS = { samtrack: "oneshot", looptrack: "loop", granslicertrack: "shredder" };
+const TRACK_KINDS = { samtrack: "oneshot", looptrack: "loop", granslicertrack: "shredder", multisamtrack: "multisample" };
 
 function trackKind(track) { return TRACK_KINDS[track.type] || "oneshot"; }
 
@@ -221,7 +221,7 @@ function padKey(pads, kind) {
       // The pad editor fills in defaults for parameters a pad does not have; they are no change
       const params = { ...defaults, ...(p.params || {}) };
       const sorted = Object.fromEntries(Object.keys(params).sort().map((k) => [k, params[k]]));
-      return [Number(slot), p.source, p.loop_mode || 0, sorted, p.start ?? null, p.length ?? null, p.slices ?? null];
+      return [Number(slot), p.source, p.loop_mode || 0, sorted, p.start ?? null, p.length ?? null, p.slices ?? null, p.zones ? p.zones.map(zoneIn) : null];
     })
     .sort((a, b) => a[0] - b[0]));
 }
@@ -254,6 +254,7 @@ function trackPads(track) {
     length: p.length ?? 0,
     params: p.params || {},
     slices: p.slices,
+    zones: p.zones,
   }));
 }
 
@@ -282,6 +283,7 @@ function openPads(container) {
     track.padOrig = padKey(track.padState, kind);
   }
   if (kind === "shredder") state.selectedSlice = 0;
+  if (kind === "multisample") state.selectedZone = 0;
   if (kind === "loop" && track.groupState === undefined) track.groupState = structuredClone(track.groups);
   state.pads = track.padState;
   if (kind === "loop") state.loopGroups = track.groupState;
@@ -293,7 +295,9 @@ function openPads(container) {
   fill(container,
     el("div", { id: "proj-transport", class: "seq-transport", style: `--track:${TRACK_COLORS[track.position] || "var(--accent)"};--track-ink:${TRACK_INK[track.position] || "var(--accent-ink)"}` }),
     el("div", { class: "proj-pads" }, browser, main),
-    el("p", { class: "muted hint-small" }, kind === "shredder"
+    el("p", { class: "muted hint-small" }, kind === "multisample"
+      ? "This is the multisample of the track in this project: its zones with key and velocity ranges, window and loop points, and the sound settings. Drag WAVs from the browser onto the zone map to add zones. Save to card writes the changes into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."
+      : kind === "shredder"
       ? "This is the Shredder of the track in this project: its WAV, the slices and the sound and grain settings. Drag a WAV from the browser onto the slice grid to replace the sample. Save to card writes the changes into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."
       : kind === "loop"
       ? "These are the loops and loop groups of the track in this project. Drag WAVs from the browser onto a pad, change the sound and setup in the pad editor, put loops together in the groups below. Save to card writes them into the project: samples on the card are used where they are, samples from the inbox or a library are copied into the project folder. The patch on the card is not changed."
@@ -370,7 +374,8 @@ function renderProjectTabs() {
   const scope = (value) => () => { state.samplesAllTracks = value; renderProjectBody(); };
   fill(wrap, PROJECT_TABS.filter((t) => !t.padsOnly || padded).map((t) =>
     el("button", { class: proj.tab === t.id ? "active" : "", onclick: () => selectProjectTab(t.id) },
-      t.id === "pads" && track.type === "looptrack" ? "Loops" : t.id === "pads" && track.type === "granslicertrack" ? "Shredder" : t.label,
+      t.id === "pads" && track.type === "looptrack" ? "Loops" : t.id === "pads" && track.type === "granslicertrack" ? "Shredder"
+        : t.id === "pads" && track.type === "multisamtrack" ? "Multisample" : t.label,
       t.id === "pads" && track && (padsChanged(track) || groupsChanged(track)) ? el("span", { class: "dot", title: "unsaved changes" }) : null,
       t.id === "fx" && (fxChanged() || proj.data.tracks.some(mixChanged)) ? el("span", { class: "dot", title: "unsaved changes" }) : null)),
     // Only on the Samples tab: the samples of the selected track or of all tracks
@@ -1130,8 +1135,8 @@ function removeHidden() {
 // ---------- rows of the grid: pads of a one-shot track, notes of a pitched track (piano roll) ----------
 
 // Track types whose sequences address notes: an event's pitch is the MIDI note, chan stays 0. One-shot tracks
-// address a pad with chan (pitch 0). Shredder note 36 (C2) plays slice 1.
-const PIANO_TRACKS = new Set(["granslicertrack"]);
+// address a pad with chan (pitch 0). Shredder note 36 (C2) plays slice 1; a multisample plays the zone of the note.
+const PIANO_TRACKS = new Set(["granslicertrack", "multisamtrack"]);
 const SLICE_BASE_NOTE = 36;
 const BLACK_KEYS = new Set([1, 3, 6, 8, 10]);
 
@@ -1155,9 +1160,42 @@ function shredderOfTrack(track) {
   return (track.padState && track.padState[0]) || track.pads[0] || null;
 }
 
+// The multisample of a track as it plays: the edited one while the Multisample tab has changes
+function multisampleOfTrack(track) {
+  if (!track || track.type !== "multisamtrack") return null;
+  return (track.padState && track.padState[0]) || track.pads[0] || null;
+}
+
+// Rows of a multisample: whole octaves from the lowest to the highest root note and every note the sequence holds
+function multisampleRows(track, seq) {
+  const pad = multisampleOfTrack(track);
+  const roots = pad ? pad.zones.map((z) => z.root) : [];
+  const pitches = (seq ? seq.events : []).map((e) => e.pitch);
+  const all = [...roots, ...pitches];
+  let low = all.length ? Math.min(...all) : 48;
+  let high = all.length ? Math.max(...all) : 59;
+  low = Math.max(0, low - (low % 12));
+  high = Math.min(127, high + 11 - (high % 12));
+  const rows = [];
+  for (let n = high; n >= low; n--) {
+    const zones = pad ? pad.zones.filter((z) => z.key_low <= n && n <= z.key_high) : [];
+    const sounding = zones.filter((z) => z.source);
+    const root = zones.find((z) => z.root === n);
+    rows.push({
+      key: n, number: noteName(n), sounds: sounding.length > 0, filled: zones.length > 0, black: BLACK_KEYS.has(n % 12),
+      name: root ? `root of ${(root.source ? baseName(root.source) : root.filename).replace(/\.wav$/i, "")}` : "",
+      title: zones.length
+        ? `Note ${n} (${noteName(n)}): ${zones.map((z) => `${z.source ? baseName(z.source) : z.filename + " (missing)"}, velocity ${z.vel_low}-${z.vel_high}`).join("; ")}`
+        : `Note ${n} (${noteName(n)}): no zone, silent`,
+    });
+  }
+  return rows;
+}
+
 function rowLabel(key) {
   const track = currentTrack();
   if (!isPiano(track)) return `Pad ${padNumber(key)}`;
+  if (track.type === "multisamtrack") return noteName(key);
   const slice = key - SLICE_BASE_NOTE;
   const shredder = shredderOfTrack(track);
   const inside = shredder && slice >= 0 && slice < shredderSlices(shredder).length;
@@ -1178,6 +1216,7 @@ function seqRows(track, seq) {
       };
     });
   }
+  if (track.type === "multisamtrack") return multisampleRows(track, seq);
   const shredder = shredderOfTrack(track);
   const count = shredder ? shredderSlices(shredder).length : 0;
   const pitches = (seq ? seq.events : []).map((e) => e.pitch);
@@ -1201,6 +1240,15 @@ function seqRows(track, seq) {
 // Plays the note or pad of a row once, for clicks on the row and new notes
 function auditionRow(key, velocity) {
   const track = currentTrack();
+  if (track.type === "multisamtrack") {
+    const pad = multisampleOfTrack(track);
+    const zone = zoneFor(pad, key, velocity ?? 100);
+    if (!zone) return;
+    multisamplePlayer.load(zone.source)
+      .then(() => seqPlayer.note(track, key, velocity ?? 100, 0, 0.4))
+      .catch((err) => toast(err.message, true));
+    return;
+  }
   if (isPiano(track)) {
     const shredder = shredderOfTrack(track);
     if (!shredder || !shredder.source) return;
@@ -1307,7 +1355,9 @@ function stepGrid(track, seq) {
       el("button", { class: "small seq-more", title: "Sequence tools: copy, paste, clear, humanize, quantize", onclick: (e) => seqMenu(e) }, "⋯"),
       el("span", { class: "muted hint-small" }, `Offset ${low / OFFSET_UNIT} to +${high / OFFSET_UNIT} as on the device (10 ticks each, a step has ${TICKS}).` + (seq && seq.snap ? " Snap off allows -48, half a step, as with notes recorded on the device." : ""))),
     el("div", { class: "seq-grid-wrap" }, grid, velocityLane(seq, steps)),
-    el("p", { class: "muted hint-small" }, piano
+    el("p", { class: "muted hint-small" }, piano && track.type === "multisamtrack"
+      ? "Piano roll: one row per note, highest on top; each note plays the zone whose key and velocity ranges hold it, shifted from the zone's root note. Rows of notes without a zone are dimmed. Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it in time or to another note, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > after a row name move the notes of that row by one offset. Right-click a note name for row tools, ⋯ for sequence tools. Space plays and stops. Launch Gate ends a note with its length, Trigger plays the zone to its end, Toggle plays until the same note comes again; Loop repeats the loop of the zone while the note is held; Poly sets how many notes sound at once. Changes in the Multisample tab are heard while it plays."
+      : piano
       ? "Piano roll: one row per note, highest on top; C2 (note 36) plays slice 1, every note up the next slice. Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it in time or to another note, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > after a row name move the notes of that row by one offset. Right-click a note name for row tools, ⋯ for sequence tools. Space plays and stops. Playback runs each slice through the grain engine with the Shredder's settings; Launch Gate ends a slice with the note, Trigger plays it to its end, Toggle plays until the next note switches it off, Poly Mono cuts the slice before. Changes in the Shredder tab are heard while it plays."
       : "Click or drag over empty cells to add notes, drag with the right mouse button to remove them. Click a note to select it, click it again to remove it, drag it to move it, drag its right edge to change its length. Ctrl+click or Shift+drag selects several notes: the fields below change all of them, dragging moves them together, the arrow keys move them by one offset (Shift: one step), Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste them, Delete removes them. < and > after a row name move the notes of that row by one offset. Right-click a pad name for row tools, ⋯ for sequence tools. Space plays and stops. Playback follows step length, velocity, probability, offset and the pad's level, pitch, pan, start and length; swing and choke groups are approximated, effects are heard on the device only."));
 }
@@ -1370,7 +1420,12 @@ function laneChan(seq) {
   if (proj.lane != null) return proj.lane;
   const first = seq && seq.events.find(() => true);
   if (first) return evKey(first);
-  return isPiano(currentTrack()) ? SLICE_BASE_NOTE : 8;
+  const track = currentTrack();
+  if (track && track.type === "multisamtrack") {
+    const pad = multisampleOfTrack(track);
+    return pad && pad.zones.length ? pad.zones[0].root : 60;
+  }
+  return isPiano(track) ? SLICE_BASE_NOTE : 8;
 }
 
 // Velocity of the notes of one pad as bars under the grid; drag to draw
@@ -2040,7 +2095,7 @@ function eventInspector(track, seq) {
   const anyFree = evs.some((e) => e.lencount === 0);
   return el("div", { class: "seq-inspector" },
     el("b", {}, evs.length > 1 ? `${evs.length} notes` : `${rowLabel(evKey(ev))}, step ${ev.step + 1}`),
-    isPiano(track) ? num("Note", (e) => e.pitch, 0, 127, "MIDI note, 36 (C2) is slice 1", (e, v) => { e.pitch = v; }, ev.pitch) : null,
+    isPiano(track) ? num("Note", (e) => e.pitch, 0, 127, track.type === "multisamtrack" ? "MIDI note, 60 is C4" : "MIDI note, 36 (C2) is slice 1", (e, v) => { e.pitch = v; }, ev.pitch) : null,
     num("Velocity", (e) => e.velocity ?? 100, 1, 127, "How hard the note plays, 1 to 127", (e, v) => { e.velocity = v; }, 100),
     num("Prob %", (e) => e.prob, 1, 100, "Probability that the note plays each time, 100 is Always", (e, v) => { e.prob = v; }, 100),
     num("Offset", offsetOf, low / OFFSET_UNIT, high / OFFSET_UNIT, "Offset as the device shows it: -47 to +47, each unit is 10 ticks and a step has 960 ticks. With Snap off down to -48 (half a step).", (e, v) => {
@@ -2066,7 +2121,15 @@ async function saveProject() {
     }
     if (t.midiChanged) Object.assign(change, { midiinchan: t.midiinchan, midioutchan: t.midioutchan });
     const kind = trackKind(t);
-    if (pads) {
+    if (pads && kind === "multisample") {
+      const known = new Set((state.padParamsByType[kind] || []).map((p) => p.key));
+      const pad = t.padState[0];
+      change.pads = pad ? [{
+        slot: 0, source: null,
+        params: Object.fromEntries(Object.entries(pad.params || {}).filter(([k]) => known.has(k))),
+        zones: pad.zones.map(zoneIn),
+      }] : [];
+    } else if (pads) {
       // Only parameters of this track type, a pad pasted from another type may carry more
       const known = new Set((state.padParamsByType[kind] || []).map((p) => p.key));
       change.pads = Object.entries(t.padState).map(([slot, pad]) => ({
@@ -2248,6 +2311,19 @@ const seqPlayer = {
 
   // A note of a pitched track. Shredder: note 36 plays slice 1; gate is how long the note is held in seconds
   note(track, pitch, velocity, when, gate) {
+    if (track.type === "multisamtrack") {
+      const ms = multisampleOfTrack(track);
+      if (!ms) return;
+      const ctx = audioOut.context();
+      const at = Math.max(when, ctx.currentTime);
+      const shown = track === currentTrack();
+      const voice = multisamplePlayer.start(ms, pitch, velocity, at, {
+        gate, fxInfo: projectFxContext(track), owner: track, track, light: shown,
+        live: () => (multisampleOfTrack(track) || ms).params,
+      });
+      if (voice && shown) this.flash(pitch, at, gate || 0);
+      return;
+    }
     const pad = shredderOfTrack(track);
     if (!pad || !pad.source) return;
     const index = pitch - SLICE_BASE_NOTE;
@@ -2282,6 +2358,10 @@ const seqPlayer = {
     try {
       const ctx = audioOut.context();
       await Promise.all(tracks.map((track) => {
+        if (track.type === "multisamtrack") {
+          const notes = track.sequences.flatMap((q) => q.events.map((e) => [e.pitch, e.velocity ?? 100]));
+          return multisamplePlayer.preload(multisampleOfTrack(track), notes);
+        }
         if (isPiano(track)) {
           const shredder = shredderOfTrack(track);
           return shredder && shredder.source ? shredderPlayer.buffer(ctx, shredder.source) : null;
@@ -2502,6 +2582,7 @@ const seqPlayer = {
     for (const v of this.voices) { try { v.node.stop(); } catch (_) { /* ended */ } }
     this.voices = [];
     shredderPlayer.stopSequencer();
+    multisamplePlayer.stopSequencer();
     const head = document.getElementById("seq-playhead");
     if (head) head.hidden = true;
   },

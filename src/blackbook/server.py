@@ -152,6 +152,8 @@ class PadIn(BaseModel):
     length: int | None = None
     # Shredder: slice positions in frames; None keeps the slices as they are
     slices: list[int] | None = None
+    # Multisample: the complete zone set of the track
+    zones: list[ZoneIn] | None = None
 
 
 class EditOpenIn(BaseModel):
@@ -247,13 +249,21 @@ class EditOpIn(BaseModel):
 
 
 class ZoneIn(BaseModel):
-    source: str
+    # None: the file is missing on the card; the zone keeps its sample and only its mapping changes
+    source: str | None
     root: int
     key_low: int
     key_high: int
     vel_low: int = 0
     vel_high: int = 127
     vel_root: int = 64
+    # Playback window and loop points in frames; None keeps them or plays and loops the whole file
+    start: int | None = None
+    length: int | None = None
+    loop_start: int | None = None
+    loop_end: int | None = None
+    # Index of the zone cell in the patch or track it was loaded from; None for a new zone
+    cell: int | None = None
 
 
 class BuildIn(BaseModel):
@@ -264,6 +274,8 @@ class BuildIn(BaseModel):
     gain: float = 0.0
     pads: list[PadIn] = Field(default_factory=list)
     zones: list[ZoneIn] = Field(default_factory=list)
+    # Multisample: saminst values of the instrument
+    params: dict[str, int] = Field(default_factory=dict)
     # Loop patches: None leaves the groups of the base patch as they are, or seeds them as the device does
     groups: list[LoopGroupIn] | None = None
     # Existing patch as starting point: mode 'edit' changes it in place, 'copy' saves a new patch
@@ -595,6 +607,25 @@ def create_app(
             raise HTTPException(422, DAMAGED_XML.format(name="patch.xml"))
         return base
 
+    def multisample_zone(z: ZoneIn) -> builder.MultisampleZone:
+        return builder.MultisampleZone(
+            source=sources.resolve(z.source) if z.source else None,
+            zone=Zone(
+                source=z.source or "",
+                root=z.root,
+                key_low=z.key_low,
+                key_high=z.key_high,
+                vel_low=z.vel_low,
+                vel_high=z.vel_high,
+                vel_root=z.vel_root,
+            ),
+            start=z.start,
+            length=z.length,
+            loop_start=z.loop_start,
+            loop_end=z.loop_end,
+            cell=z.cell,
+        )
+
     def make_plan(body: BuildIn) -> builder.Plan:
         base = make_base(body)
         if body.type in ("oneshot", "loop"):
@@ -634,22 +665,10 @@ def create_app(
             spec = builder.ShredderSpec(body.name.strip(), body.tags, shredder_pad, body.track_gain)
             return builder.plan_shredder(card, spec, base)
         if body.type == "multisample":
-            zones = [
-                builder.MultisampleZone(
-                    source=sources.resolve(z.source),
-                    zone=Zone(
-                        source=z.source,
-                        root=z.root,
-                        key_low=z.key_low,
-                        key_high=z.key_high,
-                        vel_low=z.vel_low,
-                        vel_high=z.vel_high,
-                        vel_root=z.vel_root,
-                    ),
-                )
-                for z in body.zones
-            ]
-            spec = builder.MultisampleSpec(body.name.strip(), body.tags, zones, body.track_gain, body.gain)
+            zones = [multisample_zone(z) for z in body.zones]
+            spec = builder.MultisampleSpec(
+                body.name.strip(), body.tags, zones, body.track_gain, body.gain, params=body.params
+            )
             return builder.plan_multisample(card, spec, base)
         raise HTTPException(400, f"unknown patch type: {body.type}")
 
@@ -1297,37 +1316,21 @@ def create_app(
             result.update(type="shredder", pads=pads, missing=missing, adjusted=[])
         elif track_type == "multisamtrack":
             inst = next((c for c in all_cells if c.type == "saminst"), None)
-            zones = []
+            zones = projectseq.zones_of(text)
             missing = []
-            for cell in all_cells:
-                if cell.type != "samasst" or not cell.attrs.get("filename"):
-                    continue
-                a = cell.attrs
-                source = source_of(a["filename"])
-                if source is None:
-                    missing.append(a["filename"])
-                    continue
-                vel_high = int(a.get("velrangetop", 127) or 0)
-                root_note = int(a.get("rootnote", 60) or 0)
-                zones.append(
-                    {
-                        "source": source,
-                        "root": root_note,
-                        "root_name": note_name(root_note),
-                        "key_low": int(a.get("keyrangebottom", 0) or 0),
-                        "key_high": int(a.get("keyrangetop", 127) or 0),
-                        "vel_low": int(a.get("velrangebottom", 0) or 0),
-                        "vel_high": min(vel_high, 127),
-                        "vel_root": int(a.get("velroot", 64) or 0),
-                        "warnings": [],
-                    }
-                )
-            result.update(
-                type="multisample",
-                zones=zones,
-                gain=milli_to(inst.attrs.get("gaindb")) if inst else 0.0,
-                missing=missing,
-            )
+            for zone in zones:
+                zone["source"] = source_of(zone["filename"])
+                zone["frames"] = wav_frames(zone["source"])
+                if zone["source"] is None:
+                    missing.append(zone["filename"])
+            pad = {
+                "slot": 0,
+                "source": None,
+                "filename": "",
+                "params": padparams.read(inst.attrs, "multisample") if inst else {},
+                "zones": zones,
+            }
+            result.update(type="multisample", pads=[pad], missing=missing, adjusted=[])
         else:
             raise HTTPException(400, f"{track_type or 'this'} patches cannot be edited yet")
         return result
@@ -1488,9 +1491,13 @@ def create_app(
                         gone.add(patch)
             track["deleted_patches"] = sorted(gone)
             for pad in track["pads"]:
-                path = resolve_sample_reference(card.root, pad["filename"], xml_path.parent)
-                pad["source"] = f"card:{card.relative(path)}" if path and path.is_file() else None
-                pad["frames"] = wav_frames(pad["source"])
+                for item in [pad, *pad.get("zones", [])]:
+                    if not item["filename"]:
+                        item["source"] = item["frames"] = None
+                        continue
+                    path = resolve_sample_reference(card.root, item["filename"], xml_path.parent)
+                    item["source"] = f"card:{card.relative(path)}" if path and path.is_file() else None
+                    item["frames"] = wav_frames(item["source"])
         data["name"] = name
         data["autosave"] = (xml_path.parent.parent / f"{name} - autosave" / "project.xml").is_file()
         data["step_lengths"] = projectseq.STEP_LENGTHS
@@ -1575,6 +1582,74 @@ def create_app(
         if errors:
             raise HTTPException(400, "; ".join(errors))
         return updates
+
+    def track_zone_updates(
+        text: str, index: int, pad: PadIn, project_dir: Path, copies: list[tuple[Path, Path]]
+    ) -> tuple[dict, dict[int, dict], list[dict]]:
+        """Instrument values and zones of a multisample track in a project, as patchedit.edit_multisample takes them.
+
+        Samples are referenced like the pads of other tracks: on the card where they are, from the inbox or a
+        library copied into the project folder.
+        """
+        track = next((tr for tr in projectseq.tracks(text) if tr.index == index), None)
+        if track is None or track.type != "multisamtrack":
+            raise HTTPException(400, f"track {index} is not a multisample track")
+        body = text[track.start:track.end]
+        old_cells = patchedit.zone_cells(body)
+        used = {p.name.casefold() for p in project_dir.iterdir()} | {t.name.casefold() for _, t in copies}
+        errors = padparams.validate(pad.params, "Multisample", "multisample")
+        keep: dict[int, dict] = {}
+        add: list[dict] = []
+        for z in pad.zones or []:
+            item = multisample_zone(z)
+            label = item.source.name if item.source else f"zone {z.cell + 1 if z.cell is not None else '?'}"
+            if not (0 <= z.key_low <= z.key_high <= 127 and 0 <= z.vel_low <= z.vel_high <= 127 and 0 <= z.root <= 127):
+                errors.append(f"{label}: invalid key or velocity range")
+            values = {
+                "rootnote": z.root, "keyrangebottom": z.key_low, "keyrangetop": z.key_high, "velroot": z.vel_root,
+                "velrangebottom": z.vel_low, "velrangetop": 128 if z.vel_high == 127 else z.vel_high,
+            }
+            known = z.cell is not None and 0 <= z.cell < len(old_cells) and z.cell not in keep
+            # The top layer stays as the file writes it, 127 or 128
+            if known and z.vel_high == 127 and old_cells[z.cell].attrs.get("velrangetop") in ("127", "128"):
+                values.pop("velrangetop")
+            if item.source is None:
+                if not known:
+                    errors.append(f"{label}: zone without a sample")
+                    continue
+                keep[z.cell] = values
+                continue
+            info = builder.check_wav(item.source, label, errors, [])
+            if info is None:
+                continue
+            old_ref = old_cells[z.cell].attrs.get("filename", "") if known else ""
+            old_path = resolve_sample_reference(card.root, old_ref, project_dir) if old_ref else None
+            same_file = old_path is not None and old_path.resolve() == item.source.resolve()
+            window = builder.zone_window(item, info.frames, label, errors)
+            if same_file:
+                keep[z.cell] = values | window
+                continue
+            path = item.source
+            if path.is_relative_to(card.root):
+                reference = join_reference(*path.relative_to(card.root).parts)
+            else:
+                name = path.name
+                stem, n = path.stem, 2
+                while name.casefold() in used:
+                    name = f"{stem}_{n}{path.suffix}"
+                    n += 1
+                used.add(name.casefold())
+                copies.append((path, project_dir / name))
+                reference = ".\\" + name
+            full = {"filename": reference, **values, "samstart": 0, "samlen": info.frames,
+                    "loopstart": 0, "loopend": info.frames} | window
+            if known:
+                keep[z.cell] = full
+            else:
+                add.append(full)
+        if errors:
+            raise HTTPException(400, "; ".join(errors))
+        return dict(pad.params), keep, add
 
     @app.post("/api/project/change-patch")
     def project_change_patch(body: ChangePatchIn) -> dict:
@@ -1736,8 +1811,16 @@ def create_app(
         text = raw.decode("utf-8-sig")
         copies: list[tuple[Path, Path]] = []
         changes = []
+        track_types = {tr.index: tr.type for tr in projectseq.tracks(text)}
         for t in body.tracks:
-            pad_updates = track_pad_updates(text, t.index, t.pads, xml_path.parent, copies) if t.pads is not None else {}
+            zones = None
+            pad_updates: dict = {}
+            if t.pads is not None and track_types.get(t.index) == "multisamtrack":
+                pad = next((p for p in t.pads if p.slot == 0), None)
+                if pad is not None:
+                    zones = track_zone_updates(text, t.index, pad, xml_path.parent, copies)
+            elif t.pads is not None:
+                pad_updates = track_pad_updates(text, t.index, t.pads, xml_path.parent, copies)
             groups = None
             if t.groups is not None:
                 loop_groups = [builder.LoopGroup(g.name.strip(), g.mask, g.quant) for g in t.groups]
@@ -1747,7 +1830,9 @@ def create_app(
                 if group_errors:
                     raise HTTPException(400, "; ".join(group_errors))
                 groups = [{"cellname": g.name, "lgmask": g.mask, "quantsizeseq": g.quant} for g in loop_groups]
-            changes.append(projectseq.TrackChange(t.index, t.midiinchan, t.midioutchan, t.sequences, pad_updates, groups, t.mix))
+            changes.append(
+                projectseq.TrackChange(t.index, t.midiinchan, t.midioutchan, t.sequences, pad_updates, groups, t.mix, zones)
+            )
         try:
             new_text = projectseq.apply_changes(text, changes, body.fx, body.tempo)
         except (projectseq.SequenceError, KeyError, TypeError) as exc:
@@ -1854,7 +1939,9 @@ def create_app(
 
     @app.post("/api/multisample/remap")
     def multisample_remap(body: RemapIn) -> list[dict]:
-        zones = [Zone(**z.model_dump()) for z in body.zones]
+        zones = [
+            Zone(z.source or "", z.root, z.key_low, z.key_high, z.vel_low, z.vel_high, z.vel_root) for z in body.zones
+        ]
         assign_key_ranges(zones, body.gap_rule)
         return [zone_out(z) for z in zones]
 

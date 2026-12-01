@@ -168,13 +168,18 @@ def edit_oneshot(
     return editor.result(), errors
 
 
+def zone_cells(text: str) -> list[Cell]:
+    """The samasst cells of a multisample track in file order; the index in this list identifies a zone."""
+    return [c for c in cells(text) if c.type == "samasst"]
+
+
 def edit_multisample(
-    text: str, inst_values: dict, keep: list[tuple[str, dict]], add: list[dict]
+    text: str, inst_values: dict, keep: dict[int, dict], add: list[dict]
 ) -> tuple[str, list[str]]:
     """Update, remove and add samasst cells of a multisample track.
 
-    keep lists (existing filename, new values) for zones that stay. Existing
-    samasst cells not listed in keep are removed, add creates new cells.
+    keep maps the index of a zone cell (zone_cells) to its new values. Zone cells not
+    in keep are removed, add creates new cells after the last one.
     """
     editor = Editor(text)
     errors: list[str] = []
@@ -183,16 +188,14 @@ def edit_multisample(
     if inst is not None:
         editor.update_params(inst, inst_values)
 
-    unused = list(assts)
-    for filename, values in keep:
-        match = next((c for c in unused if c.attrs.get("filename", "").casefold() == filename.casefold()), None)
-        if match is None:
-            errors.append(f"zone {filename} not found in the base patch")
-            continue
-        unused.remove(match)
-        editor.update_params(match, values)
-    for cell in unused:
-        editor.remove(cell)
+    for index in keep:
+        if not 0 <= index < len(assts):
+            errors.append(f"zone {index + 1} not found in the base patch")
+    for index, cell in enumerate(assts):
+        if index in keep:
+            editor.update_params(cell, keep[index])
+        else:
+            editor.remove(cell)
 
     if add:
         anchor = assts[-1] if assts else inst
@@ -260,6 +263,7 @@ def _line_labels(text: str) -> list[str]:
     labels = []
     current = "patch"
     cell = None
+    multisample = '<track type="multisamtrack">' in text
     for line in text.splitlines():
         m = CELL_TYPE_RE.search(line)
         if m:
@@ -268,6 +272,10 @@ def _line_labels(text: str) -> list[str]:
             attrs = parse_attrs(line)
             if cell is None:
                 current = "patch"
+            elif multisample and cell == "saminst":
+                current = "instrument"
+            elif multisample and cell == "samasst":
+                current = f"zone {attrs.get('filename', '')}"
             elif cell in ("saminst", "loopinst") and "celldisppos" in attrs:
                 current = _pad_label(int(attrs["celldisppos"]))
             elif cell == "loopgroup" and "lgindex" in attrs:
@@ -297,22 +305,31 @@ def describe_changes(old: str, new: str, limit: int = 200) -> list[str]:
         if op == "equal":
             continue
         if op == "replace" and i2 - i1 == j2 - j1:
-            for a, b, label in zip(old_lines[i1:i2], new_lines[j1:j2], new_labels[j1:j2], strict=True):
-                before, after = parse_attrs(a), parse_attrs(b)
-                keys = [k for k in after if before.get(k) != after[k]] + [k for k in before if k not in after]
-                if not keys or "<params" not in b:
+            pairs = list(zip(range(i1, i2), range(j1, j2), strict=True))
+        elif op == "replace":
+            # Unequal blocks: params lines of the same part of the patch are compared, the rest is removed or added
+            olds = {old_labels[i]: i for i in range(i1, i2) if "<params" in old_lines[i]}
+            pairs = [(olds[new_labels[j]], j) for j in range(j1, j2) if "<params" in new_lines[j] and new_labels[j] in olds]
+        else:
+            pairs = []
+        paired_old, paired_new = {i for i, _ in pairs}, {j for _, j in pairs}
+        for i in range(i1, i2):
+            if i not in paired_old and old_lines[i].strip():
+                result.append(f"{old_labels[i]}: removed {old_lines[i].strip()[:100]}")
+        for i, j in pairs:
+            a, b, label = old_lines[i], new_lines[j], new_labels[j]
+            before, after = parse_attrs(a), parse_attrs(b)
+            keys = [k for k in after if before.get(k) != after[k]] + [k for k in before if k not in after]
+            if not keys or "<params" not in b:
+                if a != b:
                     result.append(f"{label}: {a.strip()[:80]} -> {b.strip()[:80]}")
-                    continue
-                for k in keys:
-                    name = PATCH_ATTR_NAMES.get(k, k) if label == "patch" else k
-                    result.append(f"{label}: {name} {before.get(k, '(none)')!r} -> {after.get(k, '(removed)')!r}")
-            continue
-        for line, label in zip(old_lines[i1:i2], old_labels[i1:i2], strict=True):
-            if line.strip():
-                result.append(f"{label}: removed {line.strip()[:100]}")
-        for line, label in zip(new_lines[j1:j2], new_labels[j1:j2], strict=True):
-            if line.strip():
-                result.append(f"{label}: added {line.strip()[:100]}")
+                continue
+            for k in keys:
+                name = PATCH_ATTR_NAMES.get(k, k) if label == "patch" else k
+                result.append(f"{label}: {name} {before.get(k, '(none)')!r} -> {after.get(k, '(removed)')!r}")
+        for j in range(j1, j2):
+            if j not in paired_new and new_lines[j].strip():
+                result.append(f"{new_labels[j]}: added {new_lines[j].strip()[:100]}")
     if len(result) > limit:
         result = result[:limit] + [f"... and {len(result) - limit} more changes"]
     return result

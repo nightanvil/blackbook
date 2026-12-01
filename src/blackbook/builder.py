@@ -88,8 +88,17 @@ class ShredderSpec:
 
 @dataclass
 class MultisampleZone:
-    source: Path
+    # None: the file is missing; the zone cell of the base patch keeps its sample and window
+    source: Path | None
     zone: Zone
+    # Playback window and loop points in frames of the file; None keeps the values of the base patch or plays
+    # and loops the whole file
+    start: int | None = None
+    length: int | None = None
+    loop_start: int | None = None
+    loop_end: int | None = None
+    # Index of the zone cell in the base patch (patchedit.zone_cells); None for a new zone
+    cell: int | None = None
 
 
 @dataclass
@@ -99,6 +108,8 @@ class MultisampleSpec:
     zones: list[MultisampleZone]
     track_gain: float = 0.0
     gain: float = 0.0
+    # saminst values of the instrument (padparams, kind multisample); gain above is used when gaindb is missing
+    params: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -544,6 +555,24 @@ def plan_shredder(card: Card, spec: ShredderSpec, base: Base | None = None) -> P
     return Plan("Shredder", mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
 
 
+def zone_window(item: MultisampleZone, frames: int, label: str, errors: list[str]) -> dict:
+    """samstart, samlen, loopstart and loopend of a zone; values left as None are not part of the result."""
+    values: dict = {}
+    if item.start is not None or item.length is not None:
+        start = item.start or 0
+        length = frames - start if item.length is None else item.length
+        if start < 0 or length < 1 or start + length > frames:
+            errors.append(f"{label}: start {start} and length {length} exceed the {frames} frames of the file")
+        values.update(samstart=start, samlen=length)
+    if item.loop_start is not None or item.loop_end is not None:
+        loop_start = item.loop_start or 0
+        loop_end = frames if item.loop_end is None else item.loop_end
+        if not 0 <= loop_start < loop_end <= frames:
+            errors.append(f"{label}: loop {loop_start} to {loop_end} lies outside the {frames} frames of the file")
+        values.update(loopstart=loop_start, loopend=loop_end)
+    return values
+
+
 def plan_multisample(card: Card, spec: MultisampleSpec, base: Base | None = None) -> Plan:
     errors: list[str] = []
     warnings: list[str] = []
@@ -552,14 +581,22 @@ def plan_multisample(card: Card, spec: MultisampleSpec, base: Base | None = None
 
     if not spec.zones:
         errors.append("no zones defined")
+    inst_values = {"gaindb": milli(spec.gain), **spec.params}
+    errors += padparams.validate(spec.params, "Multisample", "multisample")
 
+    base_cells = patchedit.zone_cells(base.text) if base else []
     infos: dict[Path, WavInfo] = {}
     for item in spec.zones:
-        label = item.source.name
-        info = check_wav(item.source, label, errors, warnings)
-        if info:
-            infos[item.source] = info
         z = item.zone
+        label = item.source.name if item.source else base_cells[item.cell].attrs.get("filename", "?") if (
+            item.cell is not None and 0 <= item.cell < len(base_cells)) else "zone"
+        if item.source is None:
+            if item.cell is None or not 0 <= item.cell < len(base_cells):
+                errors.append(f"{label}: zone without a sample")
+        else:
+            info = check_wav(item.source, label, errors, warnings)
+            if info:
+                infos[item.source] = info
         if not (0 <= z.key_low <= z.root <= z.key_high <= 127):
             if 0 <= z.key_low <= z.key_high <= 127:
                 warnings.append(f"{label}: root note {z.root} lies outside its key range")
@@ -578,7 +615,8 @@ def plan_multisample(card: Card, spec: MultisampleSpec, base: Base | None = None
         warnings.append(f"{missing_keys} keys have velocities without a sample")
 
     ordered = sorted(spec.zones, key=lambda i: (i.zone.root, i.zone.vel_low))
-    names = assign_names([i.source for i in ordered], base.patch_dir if base else None)
+    present = [i for i in ordered if i.source is not None]
+    names = assign_names(list(dict.fromkeys(i.source for i in present)), base.patch_dir if base else None)
 
     def mapping_values(z: Zone) -> dict:
         return {
@@ -593,39 +631,62 @@ def plan_multisample(card: Card, spec: MultisampleSpec, base: Base | None = None
 
     def full_values(item: MultisampleZone) -> dict:
         frames = infos[item.source].frames if item.source in infos else 0
-        return {"filename": names[item.source], **mapping_values(item.zone), "samlen": frames, "loopend": frames}
+        window = {"samstart": 0, "samlen": frames, "loopstart": 0, "loopend": frames}
+        if frames:
+            window |= zone_window(item, frames, item.source.name, errors)
+        return {"filename": names[item.source], **mapping_values(item.zone), **window}
 
     samples_changed = base is None
     if base is None:
-        zones_xml = [full_values(item) for item in ordered]
+        zones_xml = [full_values(item) for item in present]
         xml = templates.multisample_patch(
-            {"cellname": spec.name, "trkgain": milli(spec.track_gain)}, {"gaindb": milli(spec.gain)}, zones_xml
+            {"cellname": spec.name, "trkgain": milli(spec.track_gain)}, inst_values, zones_xml
         )
         xml_bom = True
     else:
-        existing = [c.attrs.get("filename", "") for c in patchedit.cells(base.text) if c.type == "samasst"]
-        available = [f.casefold() for f in existing]
-        keep: list[tuple[str, dict]] = []
+        available = list(range(len(base_cells)))
+        keep: dict[int, dict] = {}
         add: list[dict] = []
+        # Zones from the base patch without a cell index are found by their file name
         for item in ordered:
-            name = item.source.name
-            if item.source.parent == base.patch_dir and name.casefold() in available:
-                available.remove(name.casefold())
-                keep.append((name, mapping_values(item.zone)))
-            else:
+            if item.cell is None and item.source is not None and item.source.parent == base.patch_dir:
+                match = next((i for i in available if i not in keep and base_cells[i].attrs.get(
+                    "filename", "").casefold() == item.source.name.casefold()), None)
+                item.cell = match
+        for item in ordered:
+            if item.cell is None or item.cell in keep:
                 add.append(full_values(item))
-        samples_changed = bool(add) or bool(available)
-        xml, edit_errors = patchedit.edit_multisample(base.text, {"gaindb": milli(spec.gain)}, keep, add)
+                continue
+            old = base_cells[item.cell].attrs.get("filename", "")
+            values = mapping_values(item.zone)
+            # The top layer stays as the file writes it, 127 or 128
+            if item.zone.vel_high == 127 and base_cells[item.cell].attrs.get("velrangetop") in ("127", "128"):
+                values.pop("velrangetop")
+            if item.source is not None:
+                same = item.source.parent == base.patch_dir and item.source.name.casefold() == old.casefold()
+                frames = infos[item.source].frames if item.source in infos else 0
+                if same:
+                    values |= zone_window(item, frames, item.source.name, errors) if frames else {}
+                else:
+                    values = full_values(item)
+            keep[item.cell] = values
+        samples_changed = bool(add) or len(keep) != len(base_cells) or any(
+            "filename" in v for v in keep.values())
+        xml, edit_errors = patchedit.edit_multisample(base.text, inst_values, keep, add)
         errors += edit_errors
         if mode == "copy":
             xml = patchedit.set_track_params(xml, {"cellname": spec.name})
+            # A copy needs the files of the zones that stay in the template folder
+            for item in ordered:
+                if item.source is None:
+                    errors.append(f"{base_cells[item.cell].attrs.get('filename', '?')}: the sample is missing, a copy cannot be complete")
         xml_bom = base.has_bom
 
     copies = copies_for(names, infos, base)
 
     preview = None
-    if not errors and samples_changed and ordered:
-        preview = [(pick_preview_zone(ordered).source, None, 2.0)]
+    if not errors and samples_changed and present:
+        preview = [(pick_preview_zone(present).source, None, 2.0)]
 
     return Plan("SampInst", mode, target, ref, xml, xml_bom, copies, spec.tags, preview, errors, warnings)
 

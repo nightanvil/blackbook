@@ -22,6 +22,8 @@ class WaveView {
     this.playhead = null;
     // Slice positions in frames, sorted; the view moves them in place
     this.markers = options.markers || null;
+    // Loop points { start, end } in region mode, dragged at their handles at the bottom
+    this.loop = options.loop || null;
     this.selectedMarker = null;
     this.drag = null;
     // Window listeners exist only while dragging, so discarded views leave nothing behind
@@ -141,6 +143,14 @@ class WaveView {
     }
     if (this.mode === "region" && this.region) {
       const near = (f) => Math.abs(this.xOf(f) - x) <= 7;
+      // The lower half grabs the loop points, the upper half the edges of the region
+      if (this.loop && ev.clientY - rect.top > rect.height / 2) {
+        const toStart = Math.abs(frame - this.loop.start);
+        const toEnd = Math.abs(frame - this.loop.end);
+        this.drag = { kind: toStart <= toEnd ? "loopStart" : "loopEnd" };
+        if (!near(this.loop.start) && !near(this.loop.end)) this.mouseMove(ev);
+        return;
+      }
       if (near(this.region.start)) this.drag = { kind: "start" };
       else if (near(this.region.end)) this.drag = { kind: "end" };
       else {
@@ -176,6 +186,13 @@ class WaveView {
       const high = i + 1 < m.length ? m[i + 1] - 1 : this.frames - 1;
       m[i] = Math.max(low, Math.min(high, frame));
       this.onChange("markers");
+      this.draw();
+      return;
+    }
+    if (this.drag.kind === "loopStart" || this.drag.kind === "loopEnd") {
+      if (this.drag.kind === "loopStart") this.loop.start = Math.max(0, Math.min(frame, this.loop.end - 1));
+      else this.loop.end = Math.min(this.frames, Math.max(frame, this.loop.start + 1));
+      this.onChange("loop");
       this.draw();
       return;
     }
@@ -289,6 +306,25 @@ class WaveView {
         if (x < -2 || x > w + 2) continue;
         ctx.fillRect(Math.round(x) - 1, 0, 2, h);
         ctx.fillRect(Math.round(x) - 5, 0, 10, 6);
+      }
+    }
+    if (this.loop) {
+      const green = color("--ok", "#5fbf6f");
+      const ls = this.xOf(this.loop.start), le = this.xOf(this.loop.end);
+      ctx.fillStyle = "rgba(95,191,111,0.10)";
+      ctx.fillRect(ls, 0, Math.max(1, le - ls), h);
+      ctx.fillStyle = green;
+      ctx.font = "10px sans-serif";
+      ctx.textBaseline = "bottom";
+      for (const [f, label] of [[this.loop.start, "L"], [this.loop.end, "E"]]) {
+        const x = Math.round(this.xOf(f));
+        if (x < -12 || x > w + 2) continue;
+        ctx.fillRect(x - 1, h / 2, 2, h / 2);
+        const left = label === "L" ? x : x - 12;
+        ctx.fillRect(left, h - 12, 12, 12);
+        ctx.fillStyle = "#111";
+        ctx.fillText(label, left + 3, h - 1);
+        ctx.fillStyle = green;
       }
     }
     if (this.markers) {

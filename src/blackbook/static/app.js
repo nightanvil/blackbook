@@ -9,12 +9,11 @@ const state = {
   roots: [],
   browse: { root: "card", path: "Samples", entries: [] },
   buildType: "oneshot",
-  padParamsByType: { oneshot: [], loop: [], shredder: [] },
+  padParamsByType: { oneshot: [], loop: [], shredder: [], multisample: [] },
   pads: {},
   // Loop groups of a loop patch; null follows the top row of pads as the device seeds them
   loopGroups: null,
   selectedPad: null,
-  zones: [],
   buildTags: new Set(),
   pendingBody: null,
   selectedCommit: null,
@@ -333,6 +332,7 @@ function stopAll() {
   wavePlayer.stop();
   padPreview.stop();
   shredderPlayer.stopAll();
+  multisamplePlayer.stopAll();
   if (groupPreview.index != null) { groupPreview.stop(); renderLoopGroups(); }
   if (seqPlayer.playing) { seqPlayer.stop(); renderSequencer(); }
   fxEngine.silence();
@@ -961,11 +961,11 @@ function buildBody() {
       start: isLoop ? null : pad.start ?? null, length: isLoop ? null : pad.length ?? null,
     }));
     if (isLoop) body.groups = state.loopGroups;
-  } else {
-    body.zones = state.zones.map((z) => ({
-      source: z.source, root: z.root, key_low: z.key_low, key_high: z.key_high,
-      vel_low: z.vel_low, vel_high: z.vel_high, vel_root: z.vel_root,
-    }));
+  } else if (state.buildType === "multisample") {
+    const known = new Set(padParamsList().map((p) => p.key));
+    const pad = state.pads[0];
+    body.params = Object.fromEntries(Object.entries((pad && pad.params) || {}).filter(([k]) => known.has(k)));
+    body.zones = pad ? pad.zones.map(zoneIn) : [];
   }
   return body;
 }
@@ -1074,8 +1074,8 @@ document.getElementById("plan-apply").addEventListener("click", async () => {
 
 function renderPads() {
   const grid = document.getElementById("pads");
-  if (padKind() === "shredder") {
-    renderShredderGrid(grid);
+  if (padKind() === "shredder" || padKind() === "multisample") {
+    if (padKind() === "shredder") renderShredderGrid(grid); else renderMultisampleMap(grid);
     renderPadEditor();
     renderLoopGroups();
     return;
@@ -1233,6 +1233,7 @@ function previewShape(pad) {
 
 // Called after edits: a pad preview whose file window changed starts again with the new one
 function previewFollowEdits() {
+  multisamplePlayer.followEdits();
   const pad = padPreview.pad;
   if (!pad || !padPreview.node || padPreview.shape === previewShape(pad)) return;
   padPreview.stop();
@@ -1242,7 +1243,7 @@ function previewFollowEdits() {
 // Pad type of the pad grid: the project's Pads tab edits the type of its track, the builder its own type
 function padKind() {
   if (typeof proj !== "undefined" && proj.padsOpen) return proj.padsOpen.kind;
-  return state.buildType === "loop" || state.buildType === "shredder" ? state.buildType : "oneshot";
+  return ["loop", "shredder", "multisample"].includes(state.buildType) ? state.buildType : "oneshot";
 }
 
 function padParamsList() { return state.padParamsByType[padKind()] || []; }
@@ -1410,6 +1411,7 @@ function askName(title, text, value) {
 // Every place in the open page that still points to the old file follows the new name
 function replaceSource(oldSource, newSource, newName) {
   const fix = (pad) => {
+    if (pad && pad.zones) pad.zones.forEach(fix);
     if (!pad || pad.source !== oldSource) return;
     pad.source = newSource;
     if (pad.filename) pad.filename = pad.filename.replace(/[^\\/]*$/, newName);
@@ -1474,6 +1476,7 @@ async function renameSample(source) {
 }
 
 // target.slot: the result goes onto that pad of the builder (inbox copy, original untouched).
+// target.zone: the result goes onto that zone of a multisample, the same way.
 // target.card: the result is written to the card, as a new file or over the original; target.onWritten runs after
 async function openAudioEditor(source, target) {
   if (!source) return;
@@ -1564,7 +1567,7 @@ async function openAudioEditor(source, target) {
       session.name = result.name;
       title.firstChild.textContent = `Edit audio: ${result.name}`;
       document.getElementById("ae-path").textContent = sourcePath(result.source);
-      if (target.slot != null) renderPads();
+      if (target.slot != null || target.zone) renderPads();
       if (target.onWritten) target.onWritten(result);
     } }, "Rename") : null);
   document.getElementById("ae-path").textContent = sourcePath(session.source);
@@ -1593,8 +1596,11 @@ async function openAudioEditor(source, target) {
     if (session.changed) {
       try {
         const saved = await api("POST", `/api/audio-edit/${session.id}/save`);
-        const current = state.pads[target.slot];
-        if (current) {
+        const current = target.zone || state.pads[target.slot];
+        if (current && target.zone) {
+          // A zone keeps its key and velocity ranges, window and loop start over with the new file
+          Object.assign(current, { source: saved.source, start: null, length: null, loop_start: null, loop_end: null, frames: saved.frames });
+        } else if (current) {
           Object.assign(current, { source: saved.source, filename: null, start: null, length: null, frames: saved.frames });
         }
         toast(`Edited sample stored as ${saved.name}. It is copied into the patch when you save the patch.`);
@@ -1719,7 +1725,7 @@ async function loadBuilderFxFrom(name) {
 function renderBuilderFx() {
   const box = document.getElementById("b-masterfx");
   if (!box) return;
-  box.hidden = !["oneshot", "loop", "shredder"].includes(state.buildType);
+  box.hidden = !["oneshot", "loop", "shredder", "multisample"].includes(state.buildType);
   if (box.hidden) return;
   const fx = builderFx();
   if (!state.projects) api("GET", "/api/projects").then((list) => { state.projects = list; renderBuilderFx(); }).catch(() => {});
@@ -1792,6 +1798,7 @@ async function loopAudio(pad, tempo) {
 async function previewPad(pad) {
   if (!pad || !pad.source) return;
   if (padKind() === "shredder") { playShredderSlice(); return; }
+  if (padKind() === "multisample") { multisamplePlayer.previewZone(pad, selectedZone(pad)); return; }
   // A second click on the same pad stops it, another pad takes over
   const same = padPreview.pad === pad;
   padPreview.stop();
@@ -1980,7 +1987,7 @@ document.addEventListener("keydown", (ev) => {
 // Tab and Shift+Tab inside the pad grid or pad editor go to the next or previous pad with a sample, the same
 // control stays focused
 document.addEventListener("keydown", (ev) => {
-  if (ev.key !== "Tab" || ev.ctrlKey || ev.altKey || ev.metaKey || padKind() === "shredder") return;
+  if (ev.key !== "Tab" || ev.ctrlKey || ev.altKey || ev.metaKey || padKind() === "shredder" || padKind() === "multisample") return;
   const box = document.getElementById("b-oneshot");
   if (!box || box.hidden || !box.contains(document.activeElement) || document.querySelector("dialog[open]")) return;
   const filled = PAD_SLOTS_BY_NUMBER.filter((s) => state.pads[s]);
@@ -2000,6 +2007,7 @@ document.addEventListener("keydown", (ev) => {
 
 function renderPadEditor() {
   const panel = document.getElementById("pad-editor");
+  if (padKind() === "multisample") { renderMultisampleEditor(panel); return; }
   const shredder = padKind() === "shredder";
   if (shredder) state.selectedPad = 0;
   const slot = state.selectedPad;
@@ -2076,85 +2084,6 @@ const SHREDDER_HINTS = {
   Grain: "Grain Size, Density, Jitter, Detune and Window follow measurements of the device: grains last 20 ms to 2 s, start 2 s to 6.6 ms apart, each under a smooth window, at most 16 at once. Window reaches up to ±19 s at 100 %, much further than the manual says. Speed moves the play position through the slice, 0 % stands still. Beat Sync and Sync Rate are not on the screens of the device, it plays them: the grains then start on the tempo instead of Density.",
   "Env/LFO": "Times and curve shapes of the envelope are measured on the device. ▶ plays attack, decay and sustain; release and LFO are heard on the device only.",
 };
-
-// ---------- builder: multisample ----------
-
-const msDrop = document.getElementById("ms-drop");
-makeDropTarget(msDrop, (sources) => addZones(sources));
-
-async function addZones(sources) {
-  const known = new Set(state.zones.map((z) => z.source));
-  const fresh = [...new Set(sources)].filter((s) => !known.has(s));
-  if (!fresh.length) return;
-  const gap_rule = document.getElementById("ms-gap").value;
-  try {
-    const added = await api("POST", "/api/multisample/automap", { sources: fresh, gap_rule });
-    const remapped = await api("POST", "/api/multisample/remap", { zones: [...state.zones, ...added], gap_rule });
-    // Keep detection warnings, the remap only recalculates key ranges
-    state.zones = remapped.map((z, i) => ({ ...z, warnings: ([...state.zones, ...added][i].warnings) || [] }));
-  } catch (err) {
-    toast(err.message, true);
-    return;
-  }
-  renderZones();
-}
-
-document.getElementById("ms-add-folder").addEventListener("click", () => {
-  const { root, entries } = state.browse;
-  const sources = entries.filter((e) => e.kind === "wav").map((e) => `${root}:${e.path}`);
-  if (!sources.length) return toast("No WAVs in the current folder", true);
-  addZones(sources);
-});
-
-document.getElementById("ms-remap").addEventListener("click", async () => {
-  if (!state.zones.length) return;
-  state.zones = await api("POST", "/api/multisample/remap", { zones: state.zones, gap_rule: document.getElementById("ms-gap").value });
-  renderZones();
-});
-
-document.getElementById("ms-clear").addEventListener("click", () => { state.zones = []; renderZones(); });
-
-function renderZones() {
-  const tbody = document.querySelector("#ms-table tbody");
-  document.getElementById("ms-empty").hidden = state.zones.length > 0;
-  const num = (zone, key, min, max) =>
-    el("input", { type: "number", min, max, value: zone[key], oninput: (ev) => { zone[key] = Number(ev.target.value); renderKeyboard(); } });
-
-  tbody.replaceChildren(
-    ...state.zones.map((zone, i) =>
-      el("tr", {},
-        el("td", {}, el("button", { class: "small", onclick: () => play(zone.source) }, "▶"), " ", baseName(zone.source),
-          zone.warnings && zone.warnings.length ? el("div", { class: "warn", style: "font-size:12px" }, zone.warnings.join("; ")) : null),
-        el("td", {}, num(zone, "root", 0, 127), " ", el("span", { class: "muted" }, noteName(zone.root))),
-        el("td", {}, num(zone, "key_low", 0, 127), " - ", num(zone, "key_high", 0, 127)),
-        el("td", {}, num(zone, "vel_low", 0, 127), " - ", num(zone, "vel_high", 0, 127)),
-        el("td", {}, el("button", { class: "small", onclick: () => { state.zones.splice(i, 1); renderZones(); } }, "✕")))
-    )
-  );
-  renderKeyboard();
-}
-
-function renderKeyboard() {
-  const kb = document.getElementById("ms-keyboard");
-  const width = 100 / 128;
-  const roots = [...new Set(state.zones.map((z) => z.root))].sort((a, b) => a - b);
-  const nodes = [];
-  for (let octave = 0; octave < 11; octave++) {
-    nodes.push(el("span", { class: "oct", style: `left:${octave * 12 * width}%` }, "C" + (octave - 1)));
-  }
-  state.zones.forEach((z) => {
-    const hue = (roots.indexOf(z.root) * 47) % 360;
-    const top = 100 - (z.vel_high / 127) * 100;
-    const height = ((z.vel_high - z.vel_low + 1) / 128) * 100;
-    nodes.push(el("div", {
-      class: "zone",
-      title: `${baseName(z.source)}: ${noteName(z.key_low)}-${noteName(z.key_high)}, vel ${z.vel_low}-${z.vel_high}`,
-      style: `left:${z.key_low * width}%;width:${(z.key_high - z.key_low + 1) * width}%;top:${top}%;height:${height}%;background:hsl(${hue} 45% 40%)`,
-    }));
-    nodes.push(el("div", { class: "root", style: `left:${(z.root + 0.5) * width}%` }));
-  });
-  kb.replaceChildren(...nodes);
-}
 
 // ---------- builder: loop pads and loop groups ----------
 
@@ -2367,16 +2296,32 @@ function selectBuildType(type) {
   state.buildType = type;
   document.getElementById("view-build").dataset.type = type;
   document.querySelectorAll(".builder-head .seg button").forEach((b) => b.classList.toggle("active", b.dataset.type === type));
-  const padded = type === "oneshot" || type === "loop" || type === "shredder";
+  const padded = true;
   // While the project's Pads tab holds the pad grid, Build gets it back on closing
   if (!(typeof proj !== "undefined" && proj.padsOpen)) document.getElementById("b-oneshot").hidden = !padded;
-  document.getElementById("b-multisample").hidden = type !== "multisample";
   document.getElementById("b-loopgroups").hidden = type !== "loop";
   renderBuilderFx();
   if (padded && padKind() !== before) {
     shredderPlayer.stop();
     padPreview.stop();
-    if (padKind() === "shredder") {
+    multisamplePlayer.stopAll();
+    if (before === "multisample") {
+      // The zones become pads 1 to 16 in their order, as far as they go
+      const zones = (state.pads[0] && state.pads[0].zones) || [];
+      state.pads = {};
+      zones.filter((z) => z.source).slice(0, 16).forEach((z, i) => {
+        state.pads[PAD_SLOTS_BY_NUMBER[i]] = { source: z.source, loop_mode: 0, params: {}, start: null, length: null, frames: null };
+      });
+      state.selectedPad = state.pads[0] ? 0 : null;
+    }
+    if (padKind() === "multisample") {
+      // The samples of the pads become zones; their notes come from the file names
+      const sources = PAD_SLOTS_BY_NUMBER.map((s) => state.pads[s]).filter((p) => p && p.source).map((p) => p.source);
+      state.pads = { 0: newMultisamplePad() };
+      state.selectedPad = 0;
+      state.selectedZone = 0;
+      if (sources.length) addMultisampleZones(sources);
+    } else if (padKind() === "shredder") {
       // A Shredder plays one WAV: the selected pad, or the first one with a sample, becomes its sample
       const keep = state.pads[state.selectedPad] || PAD_SLOTS_BY_NUMBER.map((s) => state.pads[s]).find(Boolean);
       state.pads = keep ? { 0: { ...keep, slices: [0], start: null, length: null } } : {};
@@ -2419,7 +2364,7 @@ function renderMode() {
 
 document.getElementById("b-new").addEventListener("click", async () => {
   if (state.saving) return;
-  const used = Object.keys(state.pads).length || state.zones.length || state.mode !== "new";
+  const used = Object.keys(state.pads).length || state.mode !== "new";
   if (used && !(await confirmDialog("Start a new patch?", "The builder is emptied. Changes that are not saved to the card are lost.", "Start new"))) return;
   resetBuilder();
 });
@@ -2427,17 +2372,17 @@ document.getElementById("b-new").addEventListener("click", async () => {
 function resetBuilder() {
   state.mode = "new";
   state.baseRef = null;
-  state.pads = {};
-  state.zones = [];
+  state.pads = padKind() === "multisample" ? { 0: newMultisamplePad() } : {};
   state.loopGroups = null;
   state.selectedPad = null;
   state.selectedSlice = 0;
+  state.selectedZone = 0;
   shredderPlayer.stop();
+  multisamplePlayer.stopAll();
   state.buildTags.clear();
   document.getElementById("b-name").value = "";
   tagChips(document.getElementById("b-tags"), state.buildTags);
   renderPads();
-  renderZones();
   renderMode();
   // A new build starts with the sample browser at the top of the card
   openFolder("card", "").catch(() => {});
@@ -2473,17 +2418,13 @@ async function loadIntoBuilder(ref, mode, switchView = true, acknowledged = fals
   tagChips(document.getElementById("b-tags"), state.buildTags);
   document.getElementById("b-name").value = mode === "edit" ? data.name : data.name + " copy";
   selectBuildType(data.type);
-  if (data.type === "oneshot" || data.type === "loop" || data.type === "shredder") {
-    state.selectedSlice = 0;
-    state.pads = {};
-    data.pads.forEach((p) => { state.pads[p.slot] = p; });
-    state.loopGroups = data.type === "loop" ? data.groups : null;
-    state.selectedPad = data.pads.length ? PAD_SLOTS_BY_NUMBER.find((s) => state.pads[s]) : null;
-    renderPads();
-  } else {
-    state.zones = data.zones;
-    renderZones();
-  }
+  state.selectedSlice = 0;
+  state.selectedZone = 0;
+  state.pads = {};
+  data.pads.forEach((p) => { state.pads[p.slot] = p; });
+  state.loopGroups = data.type === "loop" ? data.groups : null;
+  state.selectedPad = data.pads.length ? PAD_SLOTS_BY_NUMBER.find((s) => state.pads[s]) : null;
+  renderPads();
   renderMode();
   if (data.missing && data.missing.length) toast(`${data.missing.length} referenced files are missing on the card`, true);
   else if (data.adjusted && data.adjusted.length) {
@@ -3425,9 +3366,9 @@ async function start() {
   setupAudioControls();
   renderBuilderFx();
   const info = await api("GET", "/api/info");
-  const [oneshotParams, loopParams, shredderParams] = await Promise.all(
-    ["oneshot", "loop", "shredder"].map((kind) => api("GET", "/api/padparams?kind=" + kind)));
-  state.padParamsByType = { oneshot: oneshotParams, loop: loopParams, shredder: shredderParams };
+  const kinds = ["oneshot", "loop", "shredder", "multisample"];
+  const tables = await Promise.all(kinds.map((kind) => api("GET", "/api/padparams?kind=" + kind)));
+  state.padParamsByType = Object.fromEntries(kinds.map((kind, i) => [kind, tables[i]]));
   state.padSelection = new Set();
   state.roots = info.roots;
   state.cardPath = info.card;
@@ -3435,7 +3376,6 @@ async function start() {
   loadProjects();
   tagChips(document.getElementById("b-tags"), state.buildTags);
   renderPads();
-  renderZones();
   await pollCard();
   state.pollTimer = setInterval(pollCard, 4000);
   const fresh = await api("GET", "/api/info");
