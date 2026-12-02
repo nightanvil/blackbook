@@ -2,8 +2,7 @@
 
 Writes touch only the track attributes `midiinchan`, `midioutchan` and the mixer values, the `<params>`
 of the edited `noteseq` cells and their `<sequence>` element, and the params of the master `fxdelay` and
-`fxblkreverb` cells. Everything else stays byte-identical. The encoding
-is described in docs/card-format.md, section Sequences.
+`fxblkreverb` cells. Everything else stays byte-identical.
 """
 
 from __future__ import annotations
@@ -254,7 +253,7 @@ FX_CELLS = {
     "reverb": ("fxblkreverb", ("decay", "predelay", "damping")),
 }
 MIX_KEYS = ("trkgain", "trkpan", "trkmute", "trkfx1send", "trkfx2send")
-# Writable values and their ranges. Master FX: encoding measured on the device (docs/card-format.md).
+# Writable values and their ranges. Master FX: encoding measured on the device.
 # Mixer: trkgain in thousandths of dB like the pad level, range assumed like the pad level (-96 to +12 dB).
 FX_RANGES = {
     "delay": {

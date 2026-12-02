@@ -2,7 +2,7 @@
 
 // Shredder: one WAV with up to 128 slices, each played through the grain engine. In the builder and the
 // project's Shredder tab the track is held as pad 0 of the pad grid, with `slices` (positions in frames).
-// The grain rules are measured on the device (docs/card-format.md, section Slicer and Shredder).
+// The grain rules are measured on the device.
 
 const SHREDDER_MAX_SLICES = 128;
 const SHREDDER_MIDI_SLICES = 92;

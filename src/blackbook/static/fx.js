@@ -1,9 +1,8 @@
 "use strict";
 
 // Pad filter and overdrive, master delay and reverb of the blackbox 2 for playback in the browser,
-// with pad level and pan, mixer, sends and master level. Values follow the measurements in
-// docs/card-format.md, sections "Filter, resonance and overdrive", "Levels and pan", "Envelope and LFO" and
-// "Delay, reverb and sends". Marked APPROX where nothing or only one point was measured.
+// with pad level and pan, mixer, sends and master level. Values follow measurements of the device.
+// Marked APPROX where nothing or only one point was measured.
 
 // Tooltip text wherever the emulation is heard or switched
 const FX_APPROX_NOTE = "Filter, resonance, overdrive, envelope, delay and reverb here are modelled on recordings of the device output. Filter, overdrive, levels, pan, sends, envelope and echoes follow measured curves closely; the reverb is an approximation. Values that were not measured are estimated. The device sounds different in detail.";
