@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
+- Projects, Samples tab: **Relink ...** on a missing sample lists the files of the same name on the card and points the reference to the chosen one.
+- Patches: the detail of a patch lists the projects that use samples from its folder, a click opens the project.
+- Merge duplicates warns when the kept file lies in a project folder that other projects would then depend on.
 - Sample browser in Build and in projects: a small folder tree on top, and per WAV a small waveform with type, device, tags, tempo and key from the sample info; **i** shows format, tempo analysis and notes and offers Edit info. The filter also searches the sample info. Folder listings use the local WAV cache.
 - Samples tab: files with the same audio are marked as same name and info, other name or other info in the Info row, and **... where name or info differ** narrows Identical audio only to the groups that still need work.
 - Backup: **Clean up ...** keeps only the newest state, **Delete older snapshots ...** in a snapshot keeps it and the newer ones; the kept snapshots keep content, dates and messages, git then frees the space. The card does not change.
@@ -49,6 +52,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Changed
 
+- Sample browser: the folder tree is taller and stays in place while the file list scrolls; a click on a folder name or its arrow shows the folder and opens it.
 - Samples tab: the uses column shows the number of projects and patches instead of every name; hover for the names, Info lists them.
 - Master FX (Build and the FX tab of projects): Delay and Reverb are panels like the sections of the pad editor. Each control has its name and unit on one line, so the knobs of both panels sit on one level; the switches of the delay (Beat Sync, Ping Pong, Filter) are below its knobs, and the note value of a synced delay shows in full.
 - Shredder: Delay and Reverb are gone from the Sound tab. A Shredder has no pad sends on the device; it reaches the master effects only through the track sends of the mixer. Values in existing files stay as they are.
@@ -62,6 +66,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Fixed
 
+- Sample browser: small waveforms of a folder loaded while Build was hidden stayed empty until the list was drawn again.
 - Backup: `blackbook-meta.json` (sample info) is part of every snapshot, also with an existing backup configuration.
 - Samples tab: the counts in the folder tree follow the filters (recordings only, unused only, project, search) instead of always counting every sample.
 - Changing pad settings while a pad or sequence plays no longer clicks: cutoff, resonance, overdrive, level, pan, sends and pitch glide to the new value, and switching the filter type, overdrive on or off, or the envelope crossfades.

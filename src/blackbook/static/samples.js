@@ -240,9 +240,16 @@ function renderSamples() {
 }
 
 // Small waveforms: known ones are drawn at once, the rest is fetched in chunks from the top
+// A canvas drawn while its view is hidden has no size; it draws again as soon as it gets one
+const miniObserver = new ResizeObserver((entries) => entries.forEach((e) => {
+  if (e.contentRect.width > 0 && e.target.miniPeaks !== undefined) drawMini(e.target, e.target.miniPeaks);
+}));
+
 function drawMini(canvas, b64) {
   const dpr = window.devicePixelRatio || 1;
   const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (canvas.miniPeaks === undefined) miniObserver.observe(canvas);
+  canvas.miniPeaks = b64;
   if (!w || !h) return;
   canvas.width = Math.round(w * dpr);
   canvas.height = Math.round(h * dpr);
@@ -408,6 +415,19 @@ function keeperOf(group) {
   })[0];
 }
 
+// A kept file inside a project folder ties other projects to that folder: deleting the project or
+// Clean there leaves them with a missing sample
+function projectHomeWarning(group, kept, byPath) {
+  const m = /^Projects\/([^/]+)\//.exec(kept);
+  if (!m) return null;
+  const home = m[1];
+  const others = new Set();
+  group.forEach((p) => (byPath.get(p)?.uses || []).forEach((u) => { if (u.kind === "project" && u.name !== home) others.add(u.name); }));
+  if (!others.size) return null;
+  return el("div", { class: "mg-warn" },
+    `The kept file lies in the folder of project ${home}. ${[...others].join(", ")} would then use a file inside ${home}; deleting ${home} or Pack and Clean there can leave them without it. Better keep a file in Samples/, or Copy to ... first and merge then.`);
+}
+
 async function mergeDialog(groups) {
   if (!groups.length) { toast("No identical files in the list", true); return; }
   const byPath = new Map(lib.items.map((s) => [s.path, s]));
@@ -427,7 +447,7 @@ async function mergeDialog(groups) {
     fill(body,
       el("h2", {}, "Merge duplicates"),
       el("p", { class: "muted" }, `${groups.length} group${groups.length > 1 ? "s" : ""} of files with exactly the same audio. Choose the file to keep in each group. Every project that uses one of the others uses the kept file instead. A patch keeps its own copy, because its samples belong in its folder.`),
-      groups.map((g, i) => el("div", { class: "mg-group" }, g.map((p) => {
+      groups.map((g, i) => el("div", { class: "mg-group" }, projectHomeWarning(g, keep[i], byPath), g.map((p) => {
         const step = planFor(p);
         return el("label", { class: "mg-row" + (keep[i] === p ? " keep" : "") },
           el("input", { type: "radio", name: `mg-${i}`, checked: keep[i] === p, onchange: () => { keep[i] = p; plan = null; render(done); } }),

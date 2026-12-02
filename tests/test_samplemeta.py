@@ -194,3 +194,34 @@ def test_merge_keeps_a_copy_that_a_patch_needs(card: Path, tmp_path: Path) -> No
         shutil.copyfile(card / "Samples" / "Pack" / "BD.wav", patch / "Other.wav")
         plan = client.post("/api/samples/merge", json={**body, "groups": [{"keep": "card:Samples/Pack/BD.wav", "replace": ["card:UserPatches/OneShots/Mine/Other.wav"]}], "align": False, "delete_unused": False}).json()["plan"]
         assert plan[0]["rename"] is None and (patch / "Other.wav").exists()
+
+
+def test_relink_missing_sample_to_a_file_of_the_same_name(card: Path, tmp_path: Path) -> None:
+    make_wav(card / "Samples" / "Other" / "Missing.wav")
+    with client_for(card, tmp_path) as client:
+        found = client.get("/api/sample/candidates", params={"name": "\\Samples\\Pack\\Missing.wav"}).json()
+        assert [f["path"] for f in found] == ["Samples/Other/Missing.wav"]
+        body = {"project": "Song", "filename": "\\Samples\\Pack\\Missing.wav", "target": "card:Samples/Other/Missing.wav"}
+        plan = client.post("/api/project/relink-missing", json=body).json()
+        assert plan["references"] == [{"xml": "Projects/Song/project.xml", "kind": "project", "count": 1}]
+        client.post("/api/project/relink-missing", json={**body, "apply": True})
+        text = (card / "Projects" / "Song" / "project.xml").read_text(encoding="utf-8-sig")
+        assert 'filename="Samples\\Other\\Missing.wav"' in text and "Pack\\Missing" not in text
+        assert client.post("/api/project/relink-missing", json={**body, "filename": "Samples\\Pack\\BD.wav"}).status_code == 409
+
+
+def test_patch_lists_the_projects_that_use_it(card: Path, tmp_path: Path) -> None:
+    import shutil
+
+    patch = card / "UserPatches" / "OneShots" / "Mine"
+    patch.mkdir(parents=True)
+    shutil.copyfile(card / "Samples" / "Pack" / "BD.wav", patch / "Kick.wav")
+    (patch / "patch.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<document><session version="1"><track type="samtrack">'
+        '<cell type="samasst"><params filename="Kick.wav"/></cell></track></session></document>\n', encoding="utf-8")
+    xml = card / "Projects" / "Song" / "project.xml"
+    xml.write_text(xml.read_text(encoding="utf-8-sig").replace(
+        "</track>", '<cell type="samasst"><params filename="UserPatches\\OneShots\\Mine\\Kick.wav"/></cell></track>'), encoding="utf-8")
+    with client_for(card, tmp_path) as client:
+        assert client.get("/api/patch", params={"ref": "UserPatches\\OneShots\\Mine"}).json()["projects"] == ["Song"]
+        assert client.get("/api/patch", params={"ref": "Patches\\OneShots\\Kit A"}).json()["projects"] == []

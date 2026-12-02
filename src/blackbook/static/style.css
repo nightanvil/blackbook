@@ -255,7 +255,7 @@ td input { width: 60px; padding: 3px 6px; }
 .crumbs { padding: 0 10px 8px; font-size: 12px; color: var(--muted); }
 .crumbs span { cursor: pointer; }
 .crumbs span:hover { color: var(--text); }
-#br-list { flex: 1; }
+#br-list { flex: 1; min-height: 0; overflow-y: auto; }
 .hint { padding: 8px 10px; font-size: 12px; border-top: 1px solid var(--line); }
 .row.dir .name::before { content: "▸ "; color: var(--muted); }
 .row[draggable="true"] { cursor: grab; }
@@ -965,7 +965,7 @@ label > .cc-badge { margin-top: 2px; }
 .meta-pill.differs { color: var(--warn); border-color: currentColor; }
 
 /* Sample browser: folder tree above, two compact lines per file */
-.br-tree { max-height: 170px; margin: 0 0 4px; padding-bottom: 4px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
+.br-tree { height: 250px; max-height: 250px; margin: 0 0 4px; padding-bottom: 4px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
 #br-list .row.br-file { flex-direction: column; align-items: stretch; gap: 3px; padding: 5px 10px; }
 .br-line { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .br-sub { gap: 4px; flex-wrap: wrap; }
@@ -974,3 +974,4 @@ label > .cc-badge { margin-top: 2px; }
 .br-infobtn { padding: 0 7px; font-style: italic; }
 .br-info { font-size: 11px; display: flex; flex-direction: column; gap: 2px; padding: 4px 0 2px; cursor: default; }
 .br-info button { align-self: flex-start; margin-top: 3px; }
+.mg-warn { font-size: 12px; color: var(--err); margin-bottom: 6px; }

@@ -86,6 +86,7 @@ CARD_WRITES = {
     "/api/sample/copy": "copying a sample",
     "/api/samples/batch": "editing samples",
     "/api/samples/merge": "merging duplicate samples",
+    "/api/project/relink-missing": "pointing a missing sample to another file",
     "/api/backup/prune": "cleaning up the backup history",
     "/api/patch/tags": "saving tags",
     "/api/patch/delete": "deleting a patch",
@@ -223,6 +224,13 @@ class RelinkIn(BaseModel):
 
 class PruneIn(BaseModel):
     keep_from: str | None = None
+    apply: bool = False
+
+
+class RelinkMissingIn(BaseModel):
+    project: str
+    filename: str  # the reference as it stands in project.xml
+    target: str  # card source of the file to use instead
     apply: bool = False
 
 
@@ -856,7 +864,25 @@ def create_app(
                 }
                 for s in samples
             ],
+            "projects": projects_using(card.relative(patch_dir)),
         }
+
+    def projects_using(folder_rel: str) -> list[str]:
+        """Projects with a sample reference into the card folder folder_rel (only project files are read)."""
+        prefix = folder_rel.strip("/").casefold() + "/"
+        names = []
+        for xml_rel, kind in xml_files(card.root):
+            if kind != "project":
+                continue
+            try:
+                text = (card.root / xml_rel).read_bytes().decode("utf-8-sig", errors="replace")
+            except OSError:
+                continue
+            for filename in re.findall(r'<cell type="samasst">\s*<params[^>]*?filename="([^"]+)"', text):
+                if not filename.endswith("\\") and reference_target(filename, xml_rel).startswith(prefix):
+                    names.append(xml_rel.split("/")[1])
+                    break
+        return sorted(names, key=str.casefold)
 
     editor = audioedit.Editor()
 
@@ -1458,6 +1484,48 @@ def create_app(
             if count:
                 updates.append((xml_path, (b"\xef\xbb\xbf" if bom else b"") + new_text.encode("utf-8"), count, ref.kind))
         return updates, skipped
+
+    @app.get("/api/sample/candidates")
+    def sample_candidates(name: str) -> list[dict]:
+        """WAVs on the card with this file name, as replacements for a missing sample."""
+        if not active_present():
+            raise HTTPException(409, "card not connected")
+        wanted = name.replace("\\", "/").rsplit("/", 1)[-1].casefold()
+        items = samplemeta.SampleMeta(card.root).attach(samplelib.sample_index(card.root, include_factory=True, cache=wav_cache))
+        return [i for i in items if i["name"].casefold() == wanted]
+
+    @app.post("/api/project/relink-missing")
+    def project_relink_missing(body: RelinkMissingIn) -> dict:
+        """Point a sample reference whose file is gone to another WAV on the card. Every patch and project
+        with the same broken reference is updated too; patches only when the file lies in their folder."""
+        if not active_present():
+            raise HTTPException(409, "card not connected")
+        xml_rel = f"Projects/{body.project}/project.xml"
+        if not (card.root / xml_rel).is_file():
+            raise HTTPException(404, f"project not found: {body.project}")
+        existing = resolve_sample_reference(card.root, body.filename, (card.root / xml_rel).parent)
+        if existing is not None and existing.is_file():
+            raise HTTPException(409, "the file is on the card, nothing is missing")
+        old_rel = reference_target(body.filename, xml_rel)
+        old_path = card.root / old_rel
+        new_path, new_rel = card_wav(body.target)
+        updates, skipped = relink_plan(old_path, new_path)
+        summary = {
+            "path": old_rel,
+            "new_path": new_rel,
+            "references": [{"xml": card.relative(u[0]), "kind": u[3], "count": u[2]} for u in updates],
+            "skipped": skipped,
+        }
+        if not body.apply or not updates:
+            return summary
+        what = f"using {new_rel} for the missing {body.filename}"
+        snapshots.before_write(what)
+        try:
+            write_updates(updates)
+        except OSError as exc:
+            raise HTTPException(400, f"updating the references failed: {exc}") from exc
+        snapshots.after_write(what)
+        return summary
 
     @app.post("/api/samples/merge")
     def samples_merge(body: MergeIn) -> dict:

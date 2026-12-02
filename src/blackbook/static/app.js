@@ -771,6 +771,13 @@ async function showPatch(ref) {
     data.preview
       ? el("button", { class: "playbtn wide", "data-src": data.preview, onclick: () => play(data.preview) }, "Preview")
       : el("span", { class: "muted" }, "no preview.wav"),
+    el("div", { class: "label" }, `Used in projects (${(data.projects || []).length})`),
+    (data.projects || []).length
+      ? el("div", { class: "chips" }, data.projects.map((p) => el("button", {
+        class: "chip", title: "Open the project",
+        onclick: () => { document.querySelector('nav button[data-view="projects"]').click(); showProject(p); },
+      }, p)))
+      : el("span", { class: "muted" }, "No project uses samples from this patch folder."),
     el("div", { class: "label" }, "Tags" + (isUser ? "" : " (factory, read only)")),
     tagBox,
     isUser ? el("div", { style: "margin-top:8px" }, saveButton) : null,
@@ -835,17 +842,18 @@ async function renderBrowserTree() {
     const kids = t.dirs.get(path);
     const isOpen = t.open.has(path);
     const canOpen = !kids || kids.length > 0;
+    // Name and arrow both show the folder and open it; the arrow of the shown, open folder closes it
+    const show = () => { t.open.add(path); openFolder(root, path); };
     const item = el("div", {
       class: "tree-row" + (state.browse.path === path ? " selected" : ""),
       style: `padding-left:${4 + depth * 12}px`,
       title: path || rootName,
-      onclick: () => openFolder(root, path),
+      onclick: show,
     },
       el("span", { class: "tree-toggle", onclick: (ev) => {
         ev.stopPropagation();
-        if (!canOpen) return;
-        if (isOpen) t.open.delete(path); else t.open.add(path);
-        renderBrowserTree();
+        if (isOpen && state.browse.path === path && path) { t.open.delete(path); renderBrowserTree(); return; }
+        show();
       } }, canOpen ? (isOpen ? "▾" : "▸") : ""),
       el("span", { class: "tree-name" }, name));
     const children = isOpen && kids ? kids.map((k) => row(path ? `${path}/${k}` : k, k, depth + 1)).flat() : [];
@@ -2798,8 +2806,51 @@ async function renderProjectSamples(name, detail) {
                 onclick: async () => { if (await renameSample(s.source)) renderProjectSamples(name, detail); } }, "Rename")
               : null,
           ]
-          : null))))));
+          : el("button", { class: "small", title: "Point this missing sample to a file of the same name on the card", onclick: async () => { if (await relinkMissing(name, s)) showProject(name); } }, "Relink ...")))))));
   markPlaying();
+}
+
+// A missing sample of a project: choose a file of the same name on the card and use it instead
+async function relinkMissing(project, missing) {
+  let found;
+  try { found = await api("GET", "/api/sample/candidates?name=" + encodeURIComponent(missing.filename)); } catch (err) { toast(err.message, true); return false; }
+  const wanted = missing.filename.split("\\").pop();
+  if (!found.length) {
+    await showMessage("No file found", `There is no file named ${wanted} on the card. Restore it from a snapshot in Backup, or load another patch into the track.`);
+    return false;
+  }
+  let chosen = found.length === 1 ? found[0] : null;
+  const body = $("smp-dialog-body");
+  const actions = $("smp-dialog-actions");
+  return smpDialog((done) => {
+    const render = () => {
+      fill(body,
+        el("h2", {}, "Relink missing sample"),
+        el("p", {}, el("span", { class: "muted" }, "Missing: "), missing.filename.replaceAll("\\", "/")),
+        el("p", { class: "muted" }, `Files named ${wanted} on the card. The project then uses the chosen file where it lies; every other patch or project with the same missing file is updated too.`),
+        el("div", { class: "mg-group" }, found.map((f) => el("label", { class: "mg-row" + (chosen === f ? " keep" : "") },
+          el("input", { type: "radio", name: "relink", checked: chosen === f, onchange: () => { chosen = f; render(); } }),
+          el("div", { class: "mg-body" },
+            el("div", { class: "mg-path" }, f.path),
+            el("div", { class: "mg-line" },
+              el("span", { class: "muted" }, fmtDuration(f.duration)),
+              el("span", { class: "mg-uses" }, useSummary(f)),
+              ...(typeof metaPills === "function" ? [metaPills(f)] : []))),
+          el("button", { class: "small playbtn", "data-src": f.source, onclick: (ev) => { ev.preventDefault(); play(f.source); } })))),
+        /^Projects\//.test(chosen?.path || "") ? el("div", { class: "mg-warn" }, "This file lies in another project folder. Deleting that project or Clean there can break the link again; a file in Samples/ is safer.") : null);
+      fill(actions,
+        el("button", { onclick: () => done(false) }, "Cancel"),
+        el("button", { class: "primary", disabled: !chosen, onclick: (ev) => busyWhile(ev.currentTarget, async () => {
+          try {
+            const result = await api("POST", "/api/project/relink-missing", { project, filename: missing.filename, target: chosen.source, apply: true });
+            toast(`Now using ${result.new_path}${result.references.length > 1 ? `, ${result.references.length} files updated` : ""}`);
+            done(true);
+          } catch (err) { toast(err.message, true); }
+        }) }, "Use this file"));
+      markPlaying();
+    };
+    render();
+  });
 }
 
 // ---------- backup ----------
