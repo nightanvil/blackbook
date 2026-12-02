@@ -950,3 +950,7 @@ label > .cc-badge { margin-top: 2px; }
 .mg-uses { display: flex; gap: 3px; flex-wrap: wrap; }
 .mg-note { color: var(--muted); white-space: nowrap; }
 .mg-note.keep { color: var(--accent); }
+.bk-history-head { display: flex; align-items: center; justify-content: space-between; }
+.smp-uses { white-space: nowrap; }
+.smp-uses .use-pill + .use-pill { margin-left: 4px; }
+.smp-info-uses { display: flex; flex-wrap: wrap; gap: 4px; }

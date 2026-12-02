@@ -148,6 +148,18 @@ function metaPills(s) {
   return pills.length ? el("div", { class: "meta-pills" }, pills) : null;
 }
 
+// Number of projects and patches that use a sample; Info lists them by name
+function useSummary(s) {
+  if (!s.uses.length) return el("span", { class: "use-pill unused" }, "unused");
+  const count = (kind) => s.uses.filter((u) => u.kind === kind).length;
+  const names = (kind) => s.uses.filter((u) => u.kind === kind).map((u) => u.name).join("\n");
+  const pill = (kind, one, many) => {
+    const n = count(kind);
+    return n ? el("span", { class: "use-pill " + kind, title: names(kind) }, `${n} ${n === 1 ? one : many}`) : null;
+  };
+  return [pill("project", "project", "projects"), pill("patch", "patch", "patches")];
+}
+
 function deviceName(code) {
   const d = lib.scheme && lib.scheme.devices.find((x) => x.code === code);
   return d ? d.name : "";
@@ -167,7 +179,6 @@ function renderSamples() {
   items.sort(by);
   const shown = items.slice(0, 1000);
   const unused = items.filter((s) => !s.uses.length && !s.factory).length;
-  const usePill = (u) => el("span", { class: "use-pill " + u.kind, title: `${u.kind === "project" ? "Project" : "Patch"}: ${u.xml}` }, u.name);
   const selectable = shown.filter((s) => !s.factory);
   const allOn = selectable.length > 0 && selectable.every((s) => lib.sel.has(s.source));
   const rows = [];
@@ -184,7 +195,7 @@ function renderSamples() {
         metaPills(s)),
       el("td", { class: "smp-wave" }, el("canvas", { class: "smp-mini", "data-src": s.source, title: "Click to play", onclick: () => play(s.source) })),
       el("td", { class: "muted smp-dur" }, fmtDuration(s.duration)),
-      el("td", { class: "smp-uses" }, s.uses.length ? s.uses.map(usePill) : el("span", { class: "use-pill unused" }, "unused")),
+      el("td", { class: "smp-uses" }, useSummary(s)),
       el("td", { class: "sample-actions" },
         el("button", { class: "small" + (lib.info === s.source ? " on" : ""), title: "Format, info, tempo and files with the same audio", onclick: () => { lib.info = lib.info === s.source ? null : s.source; renderSamples(); } }, "Info"),
         el("button", { class: "small", title: s.factory ? "Edit and save as a new file; factory samples stay unchanged" : "Edit the sample", onclick: () => openAudioEditor(s.source, { card: true, onWritten: () => loadSamples(true) }) }, "Edit wave"),
@@ -314,6 +325,7 @@ function infoPanel(s) {
     const tempo = el("span", { class: "muted" }, "analyzing ...");
     fill(box,
       el("table", { class: "smp-info-table" }, el("tbody", {},
+        row("Used by", s.uses.length ? el("div", { class: "smp-info-uses" }, s.uses.map((u) => el("span", { class: "use-pill " + u.kind, title: `${u.kind === "project" ? "Project" : "Patch"}: ${u.xml}` }, u.name))) : el("span", { class: "muted" }, "nothing, unused")),
         row("Format", info.format),
         row("Length", `${fmtDuration(info.duration)} · ${info.frames} frames · ${fmtBytes(info.size)}`),
         row("Device", m.device ? `${m.device}${deviceName(m.device) ? " · " + deviceName(m.device) : ""}` : ""),

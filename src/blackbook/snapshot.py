@@ -42,6 +42,7 @@ include = [
     "Samples",
     "Patches/patchindex.xml",
     "bb2-stng.mml",
+    "blackbook-meta.json",
 ]
 
 # Factory patches (about 8 GB, unchanged, available as download from 1010music)
@@ -98,6 +99,10 @@ class SnapshotError(Exception):
     pass
 
 
+# Sample info written by blackbook at the card root (samplemeta.META_NAME)
+META_NAME = "blackbook-meta.json"
+
+
 @dataclass
 class Config:
     include: list[str]
@@ -127,6 +132,8 @@ class Config:
         roots = [p.strip("/\\").replace("\\", "/") for p in self.include]
         if self.include_factory and "Patches" not in roots:
             roots.append("Patches")
+        # The sample info of blackbook is always part of the backup, also with an older configuration
+        roots.append(META_NAME)
         return [r for r in dict.fromkeys(roots) if r]
 
     def excluded(self, name: str) -> bool:
@@ -324,11 +331,11 @@ class SnapshotRepo:
 
     # ---------- git ----------
 
-    def git(self, *args: str, binary: bool = False) -> str | bytes:
+    def git(self, *args: str, binary: bool = False, extra_env: dict | None = None) -> str | bytes:
         git = git_executable()
         if git is None:
             raise SnapshotError(GIT_MISSING)
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C"}
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C", **(extra_env or {})}
         identity: list[str] = []
         if args and args[0] == "commit":
             # Fallback identity for machines without a git user configuration
@@ -464,6 +471,58 @@ class SnapshotRepo:
             commit_id, date, subject, body = (record.split("\x1f") + ["", "", "", ""])[:4]
             commits.append(Commit(commit_id, date, subject, body.strip()))
         return commits
+
+    # ---------- cleaning up the history ----------
+
+    def prune(self, keep_from: str | None = None, apply: bool = False) -> dict:
+        """Drop the snapshots older than keep_from, or all but the newest when keep_from is None.
+
+        The kept snapshots are rebuilt on top of each other with their content, dates and messages; the
+        oldest kept one becomes the first. Afterwards git deletes what nothing points to any more.
+        The newest state of the card stays as it is. This cannot be undone.
+        """
+        with self.lock:
+            self.require_free()
+            if not self.has_commits():
+                raise SnapshotError("the backup has no snapshots yet")
+            all_ids = self.git("rev-list", "--first-parent", "HEAD").split()
+            start = self.git("rev-parse", "--verify", "--quiet", (keep_from or "HEAD") + "^{commit}").strip()
+            if start not in all_ids:
+                raise SnapshotError("this snapshot is not part of the history")
+            kept = list(reversed(all_ids[: all_ids.index(start) + 1]))
+            result = {
+                "total": len(all_ids),
+                "kept": len(kept),
+                "removed": len(all_ids) - len(kept),
+                "oldest_kept": self.log_entry(start).date,
+                "history_bytes": folder_size(self.target / ".git"),
+            }
+            if not apply or result["removed"] == 0:
+                return result
+            branch = self.git("symbolic-ref", "--quiet", "HEAD").strip()
+            parent = None
+            for commit_id in kept:
+                fields = self.git("log", "-1", "--format=%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%T", commit_id).strip().split("\x1f")
+                message = self.git("log", "-1", "--format=%B", commit_id)
+                env = {
+                    "GIT_AUTHOR_NAME": fields[0], "GIT_AUTHOR_EMAIL": fields[1], "GIT_AUTHOR_DATE": fields[2],
+                    "GIT_COMMITTER_NAME": fields[3], "GIT_COMMITTER_EMAIL": fields[4], "GIT_COMMITTER_DATE": fields[5],
+                }
+                args = ["commit-tree", fields[6], "-m", message.rstrip("\n") or "Snapshot"]
+                if parent:
+                    args += ["-p", parent]
+                parent = self.git(*args, extra_env=env).strip()
+            # Same tree as before at the tip, so index and mirror stay as they are
+            self.git("update-ref", "-m", "blackbook: history cleaned up", branch, parent)
+            self.git("reflog", "expire", "--expire=now", "--all")
+            self.git("gc", "--prune=now", "--quiet")
+            result["history_bytes_after"] = folder_size(self.target / ".git")
+            return result
+
+    def log_entry(self, commit: str) -> Commit:
+        out = self.git("log", "-1", "--format=%H%x1f%aI%x1f%s%x1f%b", commit)
+        commit_id, date, subject, body = (out.split("\x1f") + ["", "", "", ""])[:4]
+        return Commit(commit_id, date, subject, body.strip())
 
     def changes(self, commit: str) -> list[FileChange]:
         out = self.git("show", "--format=", "--name-status", "--no-renames", commit, "--", MIRROR)

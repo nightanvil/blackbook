@@ -2884,13 +2884,41 @@ async function showCommit(id, log) {
   detail.replaceChildren(
     el("h2", {}, commit.subject),
     el("div", { class: "muted" }, fmtDate(commit.date), "  ·  ", id),
-    el("div", { style: "margin:12px 0" },
-      el("button", { onclick: () => restore(id, "", "Snapshot") }, "Restore everything to this snapshot")),
+    el("div", { style: "margin:12px 0;display:flex;gap:8px;flex-wrap:wrap" },
+      el("button", { onclick: () => restore(id, "", "Snapshot") }, "Restore everything to this snapshot"),
+      isFirst ? null : el("button", { class: "danger", title: "Keep this snapshot and the newer ones, delete the older ones for good", onclick: (ev) => busyWhile(ev.currentTarget, () => pruneHistory(id)) }, "Delete older snapshots ...")),
     el("div", { class: "label" }, `Changes (${changes.length} files)`),
     changes.length ? el("table", {}, el("tbody", {}, rows)) : el("p", { class: "muted" }, "Configuration only."),
     diffBox
   );
 }
+
+// Delete snapshots for good: everything older than keepFrom, or all but the newest
+async function pruneHistory(keepFrom = null) {
+  let plan;
+  try { plan = await api("POST", "/api/backup/prune", { keep_from: keepFrom }); } catch (err) { toast(err.message, true); return; }
+  if (!plan.removed) { toast("There are no older snapshots"); return; }
+  const lines = [
+    keepFrom
+      ? `${plan.removed} of ${plan.total} snapshots older than ${fmtDate(plan.oldest_kept)} are deleted. ${plan.kept} stay, the oldest of them becomes the first.`
+      : `${plan.removed} of ${plan.total} snapshots are deleted. Only the newest state of the card stays, as the first snapshot.`,
+    "",
+    "Restoring to a deleted snapshot is no longer possible afterwards. This cannot be undone.",
+    "The card and the newest state in the backup stay as they are.",
+    "",
+    `The history takes ${fmtBytes(plan.history_bytes)} now. Cleaning up can take a while with a large backup.`,
+  ];
+  if (!(await confirmDialog("Delete older snapshots?", lines.join("\n"), "Delete for good"))) return;
+  try {
+    const result = await api("POST", "/api/backup/prune", { keep_from: keepFrom, apply: true });
+    toast(`Deleted ${result.removed} snapshots, history ${fmtBytes(result.history_bytes)} → ${fmtBytes(result.history_bytes_after)}`);
+  } catch (err) { toast(err.message, true); return; }
+  state.selectedCommit = null;
+  document.getElementById("bk-detail").replaceChildren(el("p", { class: "muted" }, "Select a snapshot."));
+  loadBackup();
+}
+
+document.getElementById("bk-prune").addEventListener("click", (ev) => busyWhile(ev.currentTarget, () => pruneHistory(null)));
 
 document.getElementById("bk-target-save").addEventListener("click", () => setBackupFolder(document.getElementById("bk-target").value.trim()));
 document.getElementById("bk-target-browse").addEventListener("click", chooseBackupFolder);

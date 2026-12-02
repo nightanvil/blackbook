@@ -86,6 +86,7 @@ CARD_WRITES = {
     "/api/sample/copy": "copying a sample",
     "/api/samples/batch": "editing samples",
     "/api/samples/merge": "merging duplicate samples",
+    "/api/backup/prune": "cleaning up the backup history",
     "/api/patch/tags": "saving tags",
     "/api/patch/delete": "deleting a patch",
     "/api/project/delete": "deleting a project",
@@ -217,6 +218,11 @@ class ProjectChangeIn(BaseModel):
 class RelinkIn(BaseModel):
     source: str  # the original
     target: str  # the new file that takes its place
+    apply: bool = False
+
+
+class PruneIn(BaseModel):
+    keep_from: str | None = None
     apply: bool = False
 
 
@@ -2652,6 +2658,15 @@ def create_app(
         if not snapshots.card_present():
             raise HTTPException(409, "card not connected")
         return snapshot_call(repo.restore, phys.root, body.commit, body.path)
+
+    @app.post("/api/backup/prune")
+    def backup_prune(body: PruneIn) -> dict:
+        """Delete older snapshots: everything before keep_from, or all but the newest. Without apply
+        only counts them."""
+        repo = snapshots.require()
+        if not repo.initialized:
+            raise HTTPException(409, "backup folder not initialized")
+        return snapshot_call(repo.prune, body.keep_from, body.apply)
 
     @app.get("/api/backup/config")
     def backup_config() -> dict:

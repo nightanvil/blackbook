@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
+- Backup: **Clean up ...** keeps only the newest state, **Delete older snapshots ...** in a snapshot keeps it and the newer ones; the kept snapshots keep content, dates and messages, git then frees the space. The card does not change.
 - Samples tab: **Merge duplicates** keeps one file per group of identical audio; projects that used another copy use the kept file instead, patches keep their own copy under the name and with the info of the kept file, and copies nobody uses afterwards are deleted with their info moved to the kept file. Also from the Info row of a file.
 - Samples tab: a small waveform in every row (click to play). Format, length, audio hash and waveform of each WAV are cached on the computer and read again only when the file changed, so the list opens much faster on a card over USB.
 - Waveforms scroll while zoomed in: a scrollbar under the wave (drag it, click beside it to jump), the middle mouse button drags the view, and a selection, marker or edge dragged past the end scrolls along.
@@ -46,6 +47,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Changed
 
+- Samples tab: the uses column shows the number of projects and patches instead of every name; hover for the names, Info lists them.
 - Master FX (Build and the FX tab of projects): Delay and Reverb are panels like the sections of the pad editor. Each control has its name and unit on one line, so the knobs of both panels sit on one level; the switches of the delay (Beat Sync, Ping Pong, Filter) are below its knobs, and the note value of a synced delay shows in full.
 - Shredder: Delay and Reverb are gone from the Sound tab. A Shredder has no pad sends on the device; it reaches the master effects only through the track sends of the mixer. Values in existing files stay as they are.
 - Envelope graph in the pad editor: times rise with the cube of the value as on the device (attack 20 % is 72 ms, not 1.8 s), and attack, decay and release follow the measured curve shapes instead of straight lines.
@@ -58,6 +60,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Fixed
 
+- Backup: `blackbook-meta.json` (sample info) is part of every snapshot, also with an existing backup configuration.
 - Samples tab: the counts in the folder tree follow the filters (recordings only, unused only, project, search) instead of always counting every sample.
 - Changing pad settings while a pad or sequence plays no longer clicks: cutoff, resonance, overdrive, level, pan, sends and pitch glide to the new value, and switching the filter type, overdrive on or off, or the envelope crossfades.
 - Editing a multisample patch with a missing sample removed that zone from the patch; the zone now stays with its file and window.

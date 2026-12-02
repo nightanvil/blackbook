@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from blackbook import settings
 from blackbook.server import create_app
-from blackbook.snapshot import SnapshotRepo
+from blackbook.snapshot import SnapshotError, SnapshotRepo
 
 from .conftest import make_wav
 
@@ -326,3 +326,53 @@ def test_instance_lock(card: Path, repo: SnapshotRepo, monkeypatch) -> None:
     assert not repo.instance_path.exists()
     # The lock file is never part of a snapshot
     assert not any("blackbook-instance" in f for f in repo.files_at("HEAD"))
+
+
+def test_prune_keeps_newer_snapshots_with_content_and_messages(card: Path, repo: SnapshotRepo) -> None:
+    project = card / "Projects" / "Song"
+    repo.snapshot(card, "First")
+    for i in range(3, 6):
+        make_wav(project / f"RC00000{i}.wav", frames=1000 + i)
+        repo.snapshot(card, f"Step {i}")
+    log = repo.log()
+    assert [c.subject.split(":")[0] for c in log] == ["Step 5", "Step 4", "Step 3", "First"]
+    tip_files = set(repo.files_at("HEAD"))
+
+    plan = repo.prune(log[1].id)
+    assert plan == {**plan, "total": 4, "kept": 2, "removed": 2}
+    assert len(repo.log()) == 4
+
+    repo.prune(log[1].id, apply=True)
+    after = repo.log()
+    assert [c.subject for c in after] == [log[0].subject, log[1].subject]
+    assert [c.date for c in after] == [log[0].date, log[1].date]
+    assert set(repo.files_at("HEAD")) == tip_files
+    assert [c.path for c in repo.changes(after[0].id)] == ["Projects/Song/RC000005.wav"]
+    # The old commits are gone from the object store
+    with pytest.raises(SnapshotError):
+        repo.git("cat-file", "-e", log[3].id)
+    # Snapshots keep working afterwards
+    make_wav(project / "RC000009.wav")
+    assert repo.snapshot(card, "Later") is not None
+
+
+def test_prune_to_the_newest_state_only(card: Path, repo: SnapshotRepo) -> None:
+    repo.snapshot(card, "First")
+    make_wav(card / "Projects" / "Song" / "RC000003.wav")
+    repo.snapshot(card, "Second")
+    result = repo.prune(apply=True)
+    assert result["removed"] == 1 and len(repo.log()) == 1
+    assert "Projects/Song/RC000003.wav" in repo.files_at("HEAD")
+    with pytest.raises(SnapshotError):
+        repo.prune("0" * 40)
+
+
+def test_sample_info_is_backed_up_with_an_old_configuration(card: Path, repo: SnapshotRepo) -> None:
+    from blackbook import samplemeta
+
+    repo.init()
+    text = repo.config_path.read_text(encoding="utf-8").replace('    "blackbook-meta.json",\n', "")
+    repo.config_path.write_text(text, encoding="utf-8")
+    (card / samplemeta.META_NAME).write_text('{"version": 1, "samples": {}}', encoding="utf-8")
+    repo.snapshot(card, "First")
+    assert samplemeta.META_NAME in repo.files_at("HEAD")
