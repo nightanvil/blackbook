@@ -44,6 +44,8 @@ What comes next is in the roadmap at the top. Tell me what you need most.
 | **Patches:** factory and user patches, tags, samples per pad | **Audio editor:** cut, fade, normalize, every edge on a zero crossing |
 | ![Pad editor with envelope and LFO graphics](docs/images/pad-editor-env-lfo.png) | ![One-shot builder with pad grid and waveform](docs/images/builder-oneshot.png) |
 | **Pad editor:** envelope and LFO as on the device | **Builder:** 16 pads, start and length on the waveform |
+| ![Samples tab with small waveforms, sample info, uses and identical audio](docs/images/samples-library.png) | |
+| **Samples:** every WAV on the card with waveform, device, type and tags, where it is used, files with the same audio | |
 
 ## Installation and start
 
