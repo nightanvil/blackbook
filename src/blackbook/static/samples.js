@@ -397,10 +397,7 @@ async function mergeDialog(groups) {
     groups: groups.map((g, i) => ({ keep: "card:" + keep[i], replace: g.filter((p) => p !== keep[i]).map((p) => "card:" + p) })),
     delete_unused: deleteUnused, align, apply,
   });
-  const usePills = (p) => {
-    const s = byPath.get(p);
-    return s && s.uses.length ? s.uses.map((u) => el("span", { class: "use-pill " + u.kind }, u.name)) : el("span", { class: "use-pill unused" }, "unused");
-  };
+  const usePills = (p) => useSummary(byPath.get(p) || { uses: [] });
   const render = (done) => {
     const planFor = (p) => plan && plan.find((x) => x.path === p);
     fill(body,
@@ -410,19 +407,21 @@ async function mergeDialog(groups) {
         const step = planFor(p);
         return el("label", { class: "mg-row" + (keep[i] === p ? " keep" : "") },
           el("input", { type: "radio", name: `mg-${i}`, checked: keep[i] === p, onchange: () => { keep[i] = p; plan = null; render(done); } }),
-          el("span", { class: "mg-path" }, p),
+          el("div", { class: "mg-body" },
+          el("div", { class: "mg-path" }, p),
+          el("div", { class: "mg-line" },
           el("span", { class: "mg-uses" }, usePills(p)),
           keep[i] === p ? el("span", { class: "mg-note keep" }, "keep")
             : step ? el("span", { class: "mg-note" }, [
               step.references.length ? `${step.references.length} file${step.references.length > 1 ? "s" : ""} updated` : "nothing to update",
               step.skipped.length ? ` · stays in ${step.skipped.map((x) => x.split("/").slice(-2, -1)[0]).join(", ")}` : "",
               step.delete ? " · deleted" : step.rename ? ` · stays, renamed to ${step.rename}, same info` : step.align ? " · stays, same info" : " · stays on the card",
-            ].join("")) : null);
+            ].join("")) : null)));
       }))),
-      el("label", { class: "check", style: "margin-top:10px" },
+      el("label", { class: "check mg-option", style: "margin-top:10px" },
         el("input", { type: "checkbox", checked: deleteUnused, onchange: (ev) => { deleteUnused = ev.target.checked; plan = null; render(done); } }),
         "Delete copies nobody uses afterwards"),
-      el("label", { class: "check" },
+      el("label", { class: "check mg-option" },
         el("input", { type: "checkbox", checked: align, onchange: (ev) => { align = ev.target.checked; plan = null; render(done); } }),
         "Copies that stay get the name and the info of the kept file"),
       el("p", { class: "muted hint-small" }, "A copy stays when a patch needs it in its own folder; renaming it updates that patch. Info of a deleted copy moves to the kept file where the kept file has none. A snapshot is taken before and after, deleted files are copied to the local backup folder."));
