@@ -9,6 +9,7 @@ const lib = {
   sel: new Set(), // sources of the selected rows
   info: null, // source whose info row is open
   dupes: null, // Map path -> number of files with the same audio, loaded on demand
+  dupeGroups: [], // lists of paths with the same audio
   scheme: null, // name scheme from the settings
   peaks: new Map(), // source -> small waveform (base64 levels) or null when unreadable
   peaksToken: 0,
@@ -55,6 +56,7 @@ async function loadSamples(force = false) {
 
 async function loadDupes() {
   const groups = await api("GET", "/api/samples/duplicates");
+  lib.dupeGroups = groups;
   lib.dupes = new Map(groups.flatMap((g) => g.map((p) => [p, g.length])));
 }
 
@@ -267,7 +269,8 @@ function batchBar(selectable, allOn) {
     el("span", { class: "muted" }, "Gain to"), target, el("span", { class: "muted" }, "dBFS"),
     el("button", { class: "small", disabled: !count, onclick: go(true, false), title: "Cut the silence at the start and the end of every selected sample" }, "Auto trim"),
     el("button", { class: "small", disabled: !count, onclick: go(false, true), title: "Bring the loudest peak of every selected sample to the level, as loud as it gets without clipping" }, "Auto gain"),
-    el("button", { class: "small", disabled: !count, onclick: go(true, true) }, "Trim + gain"));
+    el("button", { class: "small", disabled: !count, onclick: go(true, true) }, "Trim + gain"),
+    $("smp-dupes").checked ? el("button", { class: "small primary", title: "Per group of identical files keep one; projects use it instead of the others", onclick: () => mergeDialog(visibleGroups()) }, "Merge duplicates ...") : null);
 }
 
 async function runBatch(trim, gain, threshold, target) {
@@ -323,7 +326,8 @@ function infoPanel(s) {
         row("Analysis", tempo),
         row("Audio hash", el("code", { title: info.hash }, info.hash.slice(0, 12))),
         row("Same audio", info.identical.length
-          ? el("div", {}, info.identical.map((p) => el("div", {}, el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); $("smp-search").value = p.split("/").pop(); lib.folder = ""; renderSamples(); } }, p))))
+          ? el("div", {}, info.identical.map((p) => el("div", {}, el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); $("smp-search").value = p.split("/").pop(); lib.folder = ""; renderSamples(); } }, p))),
+            el("button", { class: "small", style: "margin-top:4px", title: "Keep one of these files; projects use it instead of the others", onclick: () => mergeDialog([[info.path, ...info.identical]]) }, "Merge ..."))
           : el("span", { class: "muted" }, "no other file")))),
       el("div", { class: "smp-info-actions" },
         el("button", { class: "small primary", onclick: () => namingDialog(s, "info") }, "Edit info"),
@@ -344,6 +348,86 @@ async function deleteSample(s) {
     stop();
     loadSamples(true);
   } catch (err) { toast(err.message, true); }
+}
+
+// ---- Merge duplicates: keep one file per group, projects use it instead of the others ----
+
+function visibleGroups() {
+  const shown = new Set(lib.items.filter((s) => sampleMatches(s)).map((s) => s.path));
+  const picked = new Set(lib.items.filter((s) => lib.sel.has(s.source)).map((s) => s.path));
+  return lib.dupeGroups.filter((g) => g.some((p) => (picked.size ? picked.has(p) : shown.has(p))));
+}
+
+// The file to keep: in Samples, with info, used most, not in an autosave copy, shortest path
+function keeperOf(group) {
+  const byPath = new Map(lib.items.map((s) => [s.path, s]));
+  const score = (p) => {
+    const s = byPath.get(p) || { uses: [], meta: {} };
+    return [p.startsWith("Samples/") ? 0 : 1, hasInfo(s) ? 0 : 1, -s.uses.length, / - autosave\//.test(p) ? 1 : 0, p.length];
+  };
+  return [...group].sort((a, b) => {
+    const x = score(a), y = score(b);
+    for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return x[i] - y[i];
+    return a.localeCompare(b);
+  })[0];
+}
+
+async function mergeDialog(groups) {
+  if (!groups.length) { toast("No identical files in the list", true); return; }
+  const byPath = new Map(lib.items.map((s) => [s.path, s]));
+  const keep = groups.map(keeperOf);
+  let deleteUnused = true;
+  let plan = null;
+  const body = $("smp-dialog-body");
+  const actions = $("smp-dialog-actions");
+  const request = (apply) => ({
+    groups: groups.map((g, i) => ({ keep: "card:" + keep[i], replace: g.filter((p) => p !== keep[i]).map((p) => "card:" + p) })),
+    delete_unused: deleteUnused, apply,
+  });
+  const usePills = (p) => {
+    const s = byPath.get(p);
+    return s && s.uses.length ? s.uses.map((u) => el("span", { class: "use-pill " + u.kind }, u.name)) : el("span", { class: "use-pill unused" }, "unused");
+  };
+  const render = (done) => {
+    const planFor = (p) => plan && plan.find((x) => x.path === p);
+    fill(body,
+      el("h2", {}, "Merge duplicates"),
+      el("p", { class: "muted" }, `${groups.length} group${groups.length > 1 ? "s" : ""} of files with exactly the same audio. Choose the file to keep in each group. Every project that uses one of the others uses the kept file instead. A patch keeps its own copy, because its samples belong in its folder.`),
+      groups.map((g, i) => el("div", { class: "mg-group" }, g.map((p) => {
+        const step = planFor(p);
+        return el("label", { class: "mg-row" + (keep[i] === p ? " keep" : "") },
+          el("input", { type: "radio", name: `mg-${i}`, checked: keep[i] === p, onchange: () => { keep[i] = p; plan = null; render(done); } }),
+          el("span", { class: "mg-path" }, p),
+          el("span", { class: "mg-uses" }, usePills(p)),
+          keep[i] === p ? el("span", { class: "mg-note keep" }, "keep")
+            : step ? el("span", { class: "mg-note" }, [
+              step.references.length ? `${step.references.length} file${step.references.length > 1 ? "s" : ""} updated` : "nothing to update",
+              step.skipped.length ? ` · stays in ${step.skipped.map((x) => x.split("/").slice(-2, -1)[0]).join(", ")}` : "",
+              step.delete ? " · deleted" : " · stays on the card",
+            ].join("")) : null);
+      }))),
+      el("label", { class: "check", style: "margin-top:10px" },
+        el("input", { type: "checkbox", checked: deleteUnused, onchange: (ev) => { deleteUnused = ev.target.checked; plan = null; render(done); } }),
+        "Delete copies nobody uses afterwards"),
+      el("p", { class: "muted hint-small" }, "Info of a deleted copy moves to the kept file where the kept file has none. A snapshot is taken before and after, deleted files are copied to the local backup folder."));
+    fill(actions,
+      el("button", { onclick: () => done(null) }, "Cancel"),
+      plan
+        ? el("button", { class: "primary", onclick: (ev) => busyWhile(ev.currentTarget, async () => {
+          try { await api("POST", "/api/samples/merge", request(true)); } catch (err) { toast(err.message, true); return; }
+          done(true);
+          stop();
+          const removed = plan.filter((x) => x.delete).length;
+          toast(`Merged ${plan.length} file${plan.length > 1 ? "s" : ""}${removed ? `, ${removed} deleted` : ""}`);
+          lib.info = null;
+          loadSamples(true);
+        }) }, "Merge")
+        : el("button", { class: "primary", onclick: (ev) => busyWhile(ev.currentTarget, async () => {
+          try { plan = (await api("POST", "/api/samples/merge", request(false))).plan; } catch (err) { toast(err.message, true); return; }
+          render(done);
+        }) }, "Check"));
+  };
+  return smpDialog(render);
 }
 
 // ---- Name scheme: TYPE_DEVICE[_TAG][_TEMPOBPM][_KEY]_NNN.wav ----

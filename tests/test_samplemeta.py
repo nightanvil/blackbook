@@ -135,3 +135,43 @@ def test_peaks_endpoint(card: Path, tmp_path: Path) -> None:
         peaks = client.get("/api/samples/peaks", params=[("src", "card:Samples/Pack/BD.wav"), ("src", "inbox:x.wav")]).json()
         assert list(peaks) == ["card:Samples/Pack/BD.wav"] and peaks["card:Samples/Pack/BD.wav"]
     assert (tmp_path / "settings" / "cache" / "wavcache.json").is_file()
+
+
+def test_merge_duplicates_relinks_projects_and_deletes_unused_copies(card: Path, tmp_path: Path) -> None:
+    import shutil
+
+    keep = card / "Samples" / "Lib" / "BD_KEEP_001.wav"
+    keep.parent.mkdir(parents=True)
+    shutil.copyfile(card / "Projects" / "Song" / "RC000001.wav", keep)
+    with client_for(card, tmp_path) as client:
+        client.put("/api/sample/meta", json={"source": "card:Projects/Song/RC000001.wav", "fields": {"notes": "from the song"}})
+        body = {"groups": [{"keep": "card:Samples/Lib/BD_KEEP_001.wav", "replace": ["card:Projects/Song/RC000001.wav", "card:Projects/Song/RC000002.wav"]}]}
+        plan = client.post("/api/samples/merge", json=body).json()["plan"]
+        assert [p["path"] for p in plan] == ["Projects/Song/RC000001.wav", "Projects/Song/RC000002.wav"]
+        assert plan[0]["references"][0]["xml"] == "Projects/Song/project.xml" and plan[0]["delete"] and plan[1]["delete"]
+        assert (card / "Projects" / "Song" / "RC000001.wav").exists()
+        client.post("/api/samples/merge", json={**body, "apply": True})
+        text = (card / "Projects" / "Song" / "project.xml").read_text(encoding="utf-8-sig")
+        assert 'filename="Samples\\Lib\\BD_KEEP_001.wav"' in text and "RC000001" not in text
+        assert not (card / "Projects" / "Song" / "RC000001.wav").exists()
+        assert not (card / "Projects" / "Song" / "RC000002.wav").exists()
+        assert client.get("/api/sample/info", params={"src": "card:Samples/Lib/BD_KEEP_001.wav"}).json()["meta"]["notes"] == "from the song"
+        # Different audio is refused
+        bad = {"groups": [{"keep": "card:Samples/Lib/BD_KEEP_001.wav", "replace": ["card:Samples/Pack/SD.wav"]}]}
+        assert client.post("/api/samples/merge", json=bad).status_code == 400
+
+
+def test_merge_keeps_a_copy_that_a_patch_needs(card: Path, tmp_path: Path) -> None:
+    import shutil
+
+    patch = card / "UserPatches" / "OneShots" / "Mine"
+    patch.mkdir(parents=True)
+    shutil.copyfile(card / "Samples" / "Pack" / "BD.wav", patch / "Kick.wav")
+    (patch / "patch.xml").write_text(
+        '<?xml version="1.0" encoding="UTF-8"?>\n<document><session version="1"><track type="samtrack">'
+        '<cell type="samasst"><params filename="Kick.wav"/></cell></track></session></document>\n', encoding="utf-8")
+    with client_for(card, tmp_path) as client:
+        body = {"groups": [{"keep": "card:Samples/Pack/BD.wav", "replace": ["card:UserPatches/OneShots/Mine/Kick.wav"]}], "apply": True}
+        plan = client.post("/api/samples/merge", json=body).json()["plan"]
+        assert plan[0]["skipped"] == ["UserPatches/OneShots/Mine/patch.xml"] and not plan[0]["delete"]
+    assert (patch / "Kick.wav").exists()

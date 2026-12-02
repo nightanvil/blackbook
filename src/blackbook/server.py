@@ -85,6 +85,7 @@ CARD_WRITES = {
     "/api/sample/meta": "saving sample info",
     "/api/sample/copy": "copying a sample",
     "/api/samples/batch": "editing samples",
+    "/api/samples/merge": "merging duplicate samples",
     "/api/patch/tags": "saving tags",
     "/api/patch/delete": "deleting a patch",
     "/api/project/delete": "deleting a project",
@@ -216,6 +217,17 @@ class ProjectChangeIn(BaseModel):
 class RelinkIn(BaseModel):
     source: str  # the original
     target: str  # the new file that takes its place
+    apply: bool = False
+
+
+class MergeGroupIn(BaseModel):
+    keep: str
+    replace: list[str]
+
+
+class MergeIn(BaseModel):
+    groups: list[MergeGroupIn]
+    delete_unused: bool = True
     apply: bool = False
 
 
@@ -1369,6 +1381,35 @@ def create_app(
         if not new_path.is_file():
             raise HTTPException(404, "the new file does not exist")
         old_rel, new_rel = card.relative(old_path), card.relative(new_path)
+        updates, skipped = relink_plan(old_path, new_path)
+        summary = {
+            "path": old_rel,
+            "new_path": new_rel,
+            "references": [{"xml": card.relative(u[0]), "kind": u[3], "count": u[2]} for u in updates],
+            "skipped": skipped,
+        }
+        if not body.apply or not updates:
+            return summary
+        what = f"using {new_rel} instead of {old_rel}"
+        snapshots.before_write(what)
+        try:
+            write_updates(updates)
+        except OSError as exc:
+            raise HTTPException(400, f"updating the references failed: {exc}") from exc
+        snapshots.after_write(what)
+        return summary
+
+    def write_updates(updates: list[tuple[Path, bytes, int, str]]) -> None:
+        for xml_path, data, _count, _kind in updates:
+            backup.save(xml_path)
+            tmp = xml_path.with_name(xml_path.name + ".blackbook-tmp")
+            tmp.write_bytes(data)
+            tmp.replace(xml_path)
+
+    def relink_plan(old_path: Path, new_path: Path) -> tuple[list[tuple[Path, bytes, int, str]], list[str]]:
+        """New text of every XML that uses old_path when it points to new_path instead, and the XML
+        files that stay as they are (factory patches, patches whose sample would leave their folder)."""
+        old_rel = card.relative(old_path)
         same_folder = old_path.parent == new_path.parent
         root_reference = join_reference(*new_path.relative_to(card.root).parts)
         updates: list[tuple[Path, bytes, int, str]] = []
@@ -1389,26 +1430,65 @@ def create_app(
             )
             if count:
                 updates.append((xml_path, (b"\xef\xbb\xbf" if bom else b"") + new_text.encode("utf-8"), count, ref.kind))
-        summary = {
-            "path": old_rel,
-            "new_path": new_rel,
-            "references": [{"xml": card.relative(u[0]), "kind": u[3], "count": u[2]} for u in updates],
-            "skipped": skipped,
-        }
-        if not body.apply or not updates:
-            return summary
-        what = f"using {new_rel} instead of {old_rel}"
+        return updates, skipped
+
+    @app.post("/api/samples/merge")
+    def samples_merge(body: MergeIn) -> dict:
+        """Files with the same audio: every project using one of the copies uses the kept file instead.
+        Copies nobody uses afterwards are deleted on request. Without apply only lists what would change."""
+        if not active_present():
+            raise HTTPException(409, "card not connected")
+        plan: list[dict] = []
+        work: list[tuple[Path, str, list, bool, str]] = []
+        for group in body.groups:
+            keep_path, keep_rel = card_wav(group.keep)
+            keep_hash = samplemeta.audio_hash(keep_path)
+            for source in group.replace:
+                path, rel = card_wav(source)
+                if path == keep_path:
+                    continue
+                if samplemeta.audio_hash(path) != keep_hash:
+                    raise HTTPException(400, f"{rel} does not have the same audio as {keep_rel}")
+                updates, skipped = relink_plan(path, keep_path)
+                touched = {card.relative(u[0]) for u in updates}
+                left = [r.xml for r in find_references(card.root, rel) if r.xml not in touched]
+                deletable = body.delete_unused and not left and not overwrite_block(rel)
+                plan.append({
+                    "path": rel,
+                    "keep": keep_rel,
+                    "references": [{"xml": card.relative(u[0]), "kind": u[3], "count": u[2]} for u in updates],
+                    "skipped": skipped,
+                    "delete": deletable,
+                })
+                work.append((path, rel, updates, deletable, keep_rel))
+        if not body.apply:
+            return {"plan": plan}
+        what = f"merging {len(work)} duplicate samples"
         snapshots.before_write(what)
+        meta = samplemeta.SampleMeta(card.root)
+        if meta.path.is_file():
+            backup.save(meta.path)
         try:
-            for xml_path, data, _count, _kind in updates:
-                backup.save(xml_path)
-                tmp = xml_path.with_name(xml_path.name + ".blackbook-tmp")
-                tmp.write_bytes(data)
-                tmp.replace(xml_path)
+            # Different copies can point into the same XML; each later plan must start from the written text
+            for index, (path, rel, _updates, deletable, keep_rel) in enumerate(work):
+                report(rel, index, len(work))
+                updates, _skipped = relink_plan(path, card.root / keep_rel)
+                write_updates(updates)
+                if deletable and not find_references(card.root, rel):
+                    stored, kept = meta.get(rel), meta.get(keep_rel)
+                    extra = {k: v for k, v in stored.items() if k in samplemeta.FIELDS and k != "origin" and not kept.get(k)}
+                    if extra:
+                        meta.update(keep_rel, extra)
+                    backup.save(path)
+                    path.unlink()
+                    cache = path.with_name(path.name + ".pk")
+                    if cache.is_file():
+                        cache.unlink()
+                    meta.remove(rel)
         except OSError as exc:
-            raise HTTPException(400, f"updating the references failed: {exc}") from exc
+            raise HTTPException(400, f"merging failed: {exc}") from exc
         snapshots.after_write(what)
-        return summary
+        return {"plan": plan}
 
     @app.delete("/api/audio-edit/{session_id}")
     def audio_edit_close(session_id: str) -> dict:
