@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
+- Sample browser in Build and in projects: a small folder tree on top, and per WAV a small waveform with type, device, tags, tempo and key from the sample info; **i** shows format, tempo analysis and notes and offers Edit info. The filter also searches the sample info. Folder listings use the local WAV cache.
 - Samples tab: files with the same audio are marked as same name and info, other name or other info in the Info row, and **... where name or info differ** narrows Identical audio only to the groups that still need work.
 - Backup: **Clean up ...** keeps only the newest state, **Delete older snapshots ...** in a snapshot keeps it and the newer ones; the kept snapshots keep content, dates and messages, git then frees the space. The card does not change.
 - Samples tab: **Merge duplicates** keeps one file per group of identical audio; projects that used another copy use the kept file instead, patches keep their own copy under the name and with the info of the kept file, and copies nobody uses afterwards are deleted with their info moved to the kept file. Also from the Info row of a file.

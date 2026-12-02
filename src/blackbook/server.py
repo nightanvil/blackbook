@@ -1189,13 +1189,15 @@ def create_app(
 
     @app.get("/api/samples/peaks")
     def samples_peaks(src: Annotated[list[str] | None, Query()] = None) -> dict:
-        """Small waveforms of card samples, from the local cache or read once."""
-        if not active_present():
-            raise HTTPException(409, "card not connected")
+        """Small waveforms of samples on the card, in the inbox or a library, from the local cache or read once."""
         paths: dict[str, Path] = {}
         for source in (src or [])[:200]:
-            if source.partition(":")[0] == "card":
-                paths[source] = sources.resolve(source)
+            try:
+                path = sources.resolve(source)
+            except HTTPException:
+                continue
+            if path.suffix.lower() == ".wav":
+                paths[source] = path
         found = wavcache.peaks_for(wav_cache, list(paths.values()))
         return {source: found.get(str(path)) for source, path in paths.items()}
 
@@ -2241,15 +2243,25 @@ def create_app(
         return sorted(found.values(), key=lambda e: (e["path"] or e["filename"]).casefold())
 
     @app.get("/api/browse")
-    def browse_folder(root: str = "card", path: str = "") -> dict:
+    def browse_folder(root: str = "card", path: str = "", dirs: bool = False) -> dict:
+        """Subfolders and WAVs of a folder; dirs=true lists only the subfolders (for the folder tree).
+        WAVs on the card carry their sample info."""
         base = sources.roots.get(root)
         if base is None:
             raise HTTPException(404, f"unknown root: {root}")
         try:
-            entries = browse(base, path)
+            entries = [asdict(e) for e in browse(base, path, dirs_only=dirs, cache=wav_cache)]
         except (FileNotFoundError, PermissionError) as exc:
             raise HTTPException(404, str(exc)) from exc
-        return {"root": root, "path": path.strip("/"), "entries": [asdict(e) for e in entries]}
+        wav_cache.save()
+        if root == "card" and not dirs:
+            stored = samplemeta.SampleMeta(card.root).load()
+            by_path = {k.casefold(): v for k, v in stored.items()}
+            for entry in entries:
+                if entry["kind"] == "wav":
+                    found = by_path.get(entry["path"].casefold(), {})
+                    entry["meta"] = {k: v for k, v in found.items() if k in samplemeta.INFO_FIELDS}
+        return {"root": root, "path": path.strip("/"), "entries": entries}
 
     @app.get("/api/audio")
     def audio(src: str) -> FileResponse:

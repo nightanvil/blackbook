@@ -136,7 +136,13 @@ def test_peaks_endpoint(card: Path, tmp_path: Path) -> None:
     with client_for(card, tmp_path) as client:
         client.get("/api/samples")
         peaks = client.get("/api/samples/peaks", params=[("src", "card:Samples/Pack/BD.wav"), ("src", "inbox:x.wav")]).json()
-        assert list(peaks) == ["card:Samples/Pack/BD.wav"] and peaks["card:Samples/Pack/BD.wav"]
+        assert peaks["card:Samples/Pack/BD.wav"] and peaks["inbox:x.wav"] is None
+        listing = client.get("/api/browse", params={"root": "card", "path": "Samples/Pack"}).json()["entries"]
+        assert all("meta" in e for e in listing if e["kind"] == "wav")
+        assert client.get("/api/browse", params={"root": "card", "path": "Samples", "dirs": True}).json()["entries"] == [
+            {"name": "Pack", "kind": "dir", "path": "Samples/Pack", "info": "", "duration": 0.0, "frames": 0},
+            {"name": "Piano", "kind": "dir", "path": "Samples/Piano", "info": "", "duration": 0.0, "frames": 0},
+        ]
     assert (tmp_path / "settings" / "cache" / "wavcache.json").is_file()
 
 

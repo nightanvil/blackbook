@@ -222,8 +222,8 @@ class BrowseEntry:
     frames: int = 0
 
 
-def browse(base: Path, rel: str) -> list[BrowseEntry]:
-    """List subfolders and WAV files of a folder below base."""
+def browse(base: Path, rel: str, dirs_only: bool = False, cache=None) -> list[BrowseEntry]:
+    """List subfolders and WAV files of a folder below base; cache is a WavCache or None."""
     folder = (base / rel.strip("/")).resolve()
     if folder != base and not folder.is_relative_to(base):
         raise PermissionError(f"path outside of root: {rel}")
@@ -238,18 +238,16 @@ def browse(base: Path, rel: str) -> list[BrowseEntry]:
         rel_path = entry.relative_to(base).as_posix()
         if entry.is_dir():
             dirs.append(BrowseEntry(name=entry.name, kind="dir", path=rel_path))
-        elif entry.suffix.lower() == ".wav":
+        elif entry.suffix.lower() == ".wav" and not dirs_only:
             try:
-                info = read_info(entry)
+                if cache is not None:
+                    head = cache.info(entry)
+                    described, duration, frames = head["format"], head["duration"], head["frames"]
+                else:
+                    info = read_info(entry)
+                    described, duration, frames = info.describe(), round(info.duration, 3), info.frames
                 files.append(
-                    BrowseEntry(
-                        name=entry.name,
-                        kind="wav",
-                        path=rel_path,
-                        info=info.describe(),
-                        duration=round(info.duration, 3),
-                        frames=info.frames,
-                    )
+                    BrowseEntry(name=entry.name, kind="wav", path=rel_path, info=described, duration=duration, frames=frames)
                 )
             except (WavError, OSError) as exc:
                 files.append(BrowseEntry(name=entry.name, kind="wav", path=rel_path, info=f"unreadable: {exc}"))

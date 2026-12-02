@@ -8,6 +8,10 @@ const state = {
   selectedProject: null,
   roots: [],
   browse: { root: "card", path: "Samples", entries: [] },
+  // Folder tree of the sample browser: open folders and the subfolders loaded so far, per root
+  brTree: { root: "card", open: new Set(["", "Samples"]), dirs: new Map() },
+  brPeaks: new Map(), // source -> small waveform, null when unreadable
+  brInfo: null, // source whose info is open in the browser
   buildType: "oneshot",
   padParamsByType: { oneshot: [], loop: [], shredder: [], multisample: [], slicer: [] },
   pads: {},
@@ -784,7 +788,10 @@ async function loadBrowser() {
   select.replaceChildren(...state.roots.map((r) => el("option", { value: r.id }, label(r))));
   setupBrowserDrop();
   select.value = state.browse.root;
-  select.addEventListener("change", () => openFolder(select.value, ""));
+  select.addEventListener("change", () => {
+    state.brTree = { root: select.value, open: new Set([""]), dirs: new Map() };
+    openFolder(select.value, "");
+  });
   try {
     await openFolder("card", "Samples");
   } catch (_) {
@@ -795,32 +802,118 @@ async function loadBrowser() {
 async function openFolder(root, path) {
   const data = await api("GET", `/api/browse?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`);
   state.browse = { root, path: data.path, entries: data.entries };
+  // Waveforms come again from the server cache, which knows when a file changed
+  state.brPeaks.clear();
   document.getElementById("br-root").value = root;
   document.getElementById("br-filter").value = "";
+  if (state.brTree.root !== root) state.brTree = { root, open: new Set([""]), dirs: new Map() };
+  // The folder and every folder above it are open in the tree, the folder knows its subfolders
+  const parts = data.path ? data.path.split("/") : [];
+  parts.forEach((_, i) => state.brTree.open.add(parts.slice(0, i).join("/")));
+  state.brTree.dirs.set(data.path, data.entries.filter((e) => e.kind === "dir").map((e) => e.name));
   renderBrowser();
+  renderBrowserTree();
+}
+
+// Small folder tree above the file list; subfolders are loaded when a folder is opened
+async function renderBrowserTree() {
+  const tree = document.getElementById("br-tree");
+  const t = state.brTree;
+  const root = state.browse.root;
+  const missing = [...t.open].filter((p) => !t.dirs.has(p));
+  for (const path of missing) {
+    try {
+      const data = await api("GET", `/api/browse?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}&dirs=true`);
+      t.dirs.set(path, data.entries.map((e) => e.name));
+    } catch (_) {
+      t.dirs.set(path, []);
+      t.open.delete(path);
+    }
+  }
+  const rootName = root === "card" ? "Card" : root === "inbox" ? "Inbox" : (state.roots.find((r) => r.id === root) || {}).path || root;
+  const row = (path, name, depth) => {
+    const kids = t.dirs.get(path);
+    const isOpen = t.open.has(path);
+    const canOpen = !kids || kids.length > 0;
+    const item = el("div", {
+      class: "tree-row" + (state.browse.path === path ? " selected" : ""),
+      style: `padding-left:${4 + depth * 12}px`,
+      title: path || rootName,
+      onclick: () => openFolder(root, path),
+    },
+      el("span", { class: "tree-toggle", onclick: (ev) => {
+        ev.stopPropagation();
+        if (!canOpen) return;
+        if (isOpen) t.open.delete(path); else t.open.add(path);
+        renderBrowserTree();
+      } }, canOpen ? (isOpen ? "▾" : "▸") : ""),
+      el("span", { class: "tree-name" }, name));
+    const children = isOpen && kids ? kids.map((k) => row(path ? `${path}/${k}` : k, k, depth + 1)).flat() : [];
+    return [item, ...children];
+  };
+  fill(tree, row("", rootName, 0));
+  tree.querySelector(".tree-row.selected")?.scrollIntoView({ block: "nearest" });
+}
+
+function browserPills(e) {
+  const m = e.meta || {};
+  const pills = [];
+  if (m.type) pills.push(el("span", { class: "meta-pill type" }, m.type));
+  if (m.device) pills.push(el("span", { class: "meta-pill device" }, m.device));
+  (m.tags || []).forEach((tag) => pills.push(el("span", { class: "meta-pill" }, tag)));
+  if (m.bpm) pills.push(el("span", { class: "meta-pill" }, `${+Number(m.bpm).toFixed(1)} BPM`));
+  if (m.key) pills.push(el("span", { class: "meta-pill" }, m.key));
+  return pills;
+}
+
+function browserInfo(e, source) {
+  const m = e.meta || {};
+  const tempo = el("span", { class: "muted" }, "analyzing ...");
+  api("GET", "/api/bpm?src=" + encodeURIComponent(source))
+    .then((r) => { tempo.textContent = r.uncertain || !r.bpm ? "no clear pulse" : `${r.bpm.toFixed(1)} BPM${r.beats ? `, ${r.beats} beats` : ""}`; })
+    .catch(() => { tempo.textContent = "not readable"; });
+  const line = (label, value) => (value ? el("div", {}, el("span", { class: "muted" }, label + " "), value) : null);
+  const folder = e.path.includes("/") ? e.path.slice(0, e.path.lastIndexOf("/")) : "";
+  return el("div", { class: "br-info", onclick: (ev) => ev.stopPropagation() },
+    line("Format", e.info),
+    line("Tempo", tempo),
+    line("Notes", m.notes ? el("span", { class: "nd-notes-text" }, m.notes) : null),
+    state.browse.root === "card"
+      ? el("button", { class: "small", onclick: async () => {
+        const done = await namingDialog({ source, path: e.path, name: e.name, folder, meta: m, uses: [] }, "info");
+        if (done) openFolder(state.browse.root, state.browse.path);
+      } }, "Edit info")
+      : null);
+}
+
+async function loadBrowserWaves(sources) {
+  const missing = sources.filter((src) => !state.brPeaks.has(src));
+  const paint = (src) => document.querySelectorAll(`#br-list canvas.br-mini[data-src="${CSS.escape(src)}"]`).forEach((c) => drawMini(c, state.brPeaks.get(src)));
+  sources.filter((src) => state.brPeaks.has(src)).forEach(paint);
+  for (let i = 0; i < missing.length; i += 40) {
+    const chunk = missing.slice(i, i + 40);
+    let found;
+    try { found = await api("GET", "/api/samples/peaks?" + chunk.map((src) => "src=" + encodeURIComponent(src)).join("&")); } catch (_) { return; }
+    chunk.forEach((src) => state.brPeaks.set(src, found[src] ?? null));
+    chunk.forEach(paint);
+  }
 }
 
 function renderBrowser() {
   const { root, path, entries } = state.browse;
   const filter = document.getElementById("br-filter").value.toLowerCase();
 
-  const crumbs = document.getElementById("br-crumbs");
-  const parts = path ? path.split("/") : [];
-  crumbs.replaceChildren(
-    el("span", { onclick: () => openFolder(root, "") }, root === "card" ? "Card" : root === "inbox" ? "Inbox" : root),
-    ...parts.flatMap((part, i) => [" / ", el("span", { onclick: () => openFolder(root, parts.slice(0, i + 1).join("/")) }, part)])
-  );
-
   const list = document.getElementById("br-list");
-  const visible = entries.filter((e) => !filter || e.name.toLowerCase().includes(filter));
-  list.replaceChildren(
+  const text = (e) => [e.name, ...Object.values(e.meta || {}).flat()].join(" ").toLowerCase();
+  const visible = entries.filter((e) => e.kind !== "dir" && (!filter || filter.split(/\s+/).every((w) => text(e).includes(w))));
+  const sources = [];
+  fill(list,
     ...visible.map((e) => {
-      if (e.kind === "dir") {
-        return el("div", { class: "row dir", onclick: () => openFolder(root, e.path) }, el("span", { class: "name" }, e.name));
-      }
       const source = `${root}:${e.path}`;
+      sources.push(source);
+      const pills = browserPills(e);
       return el("div", {
-        class: "row",
+        class: "row br-file",
         draggable: "true",
         title: e.info,
         "data-src": source,
@@ -829,11 +922,18 @@ function renderBrowser() {
           ev.dataTransfer.setData("application/x-blackbook", JSON.stringify([source]));
           ev.dataTransfer.effectAllowed = "copy";
         },
-      }, el("span", { class: "name" }, e.name), el("span", { class: "meta" }, fmtSeconds(e.duration)),
-      el("button", { class: "small playbtn", title: "Play or stop", onclick: (ev) => { ev.stopPropagation(); play(source); } }));
-    })
+      },
+      el("div", { class: "br-line" },
+        el("span", { class: "name" }, e.name), el("span", { class: "meta" }, fmtSeconds(e.duration)),
+        el("button", { class: "small br-infobtn" + (state.brInfo === source ? " on" : ""), title: "Format, tempo, notes", onclick: (ev) => { ev.stopPropagation(); state.brInfo = state.brInfo === source ? null : source; renderBrowser(); } }, "i"),
+        el("button", { class: "small playbtn", title: "Play or stop", onclick: (ev) => { ev.stopPropagation(); play(source); } })),
+      el("div", { class: "br-line br-sub" }, el("canvas", { class: "br-mini", "data-src": source }), pills),
+      state.brInfo === source ? browserInfo(e, source) : null);
+    }),
+    visible.length ? null : el("p", { class: "muted", style: "padding:10px" }, entries.some((e) => e.kind !== "dir") ? "No file matches the filter." : "No WAVs in this folder; choose a folder above.")
   );
   markPlaying();
+  loadBrowserWaves(sources);
 }
 
 document.getElementById("br-filter").addEventListener("input", renderBrowser);
