@@ -40,6 +40,8 @@ class Param:
     when: tuple[str, int] | None = None
     # Box inside the tab that holds the control, empty for none
     section: str = ""
+    # Tooltip of the control, for behaviour of the device that is not obvious
+    hint: str = ""
 
     def xml_range(self) -> tuple[int, int]:
         if self.kind == "toggle":
@@ -87,7 +89,11 @@ PARAMS: list[Param] = [
     *SOUND,
     Param("reverse", "Reverse", "Setup", "toggle"),
     Param("loopmodes", "Loop", "Setup", "choice", options=["None", "Forward", "Bidirect"]),
-    Param("loopfadeamt", "Fade", "Setup", "number"),
+    Param(
+        "loopfadeamt", "Fade", "Setup", "number",
+        hint="On a one-shot pad the loop covers the whole file. The device stores Fade, but no blend is heard, "
+        "also at 100 %: there is nothing before the start of the file to blend from.",
+    ),
     LAUNCH,
     POLY,
     Param("chokegrp", "Choke Grp", "Setup", "choice", options=["None", "A", "B", "C", "D"]),

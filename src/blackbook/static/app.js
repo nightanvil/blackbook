@@ -1400,7 +1400,7 @@ function paramControlBase(pad, param) {
     refreshPadGraphics(pad);
   };
   const fxSend = param.key === "fx1send" || param.key === "fx2send";
-  const title = [mixed ? "The selected pads have different values" : "", fxSend ? `Send to the master ${param.key === "fx1send" ? "delay" : "reverb"}. ${FX_APPROX_NOTE}` : ""].filter(Boolean).join("\n\n");
+  const title = [mixed ? "The selected pads have different values" : "", param.hint || "", fxSend ? `Send to the master ${param.key === "fx1send" ? "delay" : "reverb"}. ${FX_APPROX_NOTE}` : ""].filter(Boolean).join("\n\n");
   // Double click resets to the default of a new pad, a second one brings the value back
   const control = encoder({
     label: param.label, unit: param.unit, min: param.min, max: param.max, step: param.step,
