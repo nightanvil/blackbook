@@ -17,6 +17,8 @@ from .wav import WavError, read_info
 
 META_NAME = "blackbook-meta.json"
 FIELDS = ("device", "type", "tags", "bpm", "key", "notes", "origin")
+# The fields that describe the sound; origin only says where a copy came from
+INFO_FIELDS = tuple(f for f in FIELDS if f != "origin")
 # Bytes read at a time while hashing
 CHUNK = 1 << 20
 

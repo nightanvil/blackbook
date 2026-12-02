@@ -959,3 +959,7 @@ label > .cc-badge { margin-top: 2px; }
 .smp-uses { white-space: nowrap; }
 .smp-uses .use-pill + .use-pill { margin-left: 4px; }
 .smp-info-uses { display: flex; flex-wrap: wrap; gap: 4px; }
+.smp-sub { padding-left: 22px; }
+.smp-same { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.meta-pill.same { color: var(--ok); border-color: currentColor; }
+.meta-pill.differs { color: var(--warn); border-color: currentColor; }

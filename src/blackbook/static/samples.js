@@ -10,6 +10,7 @@ const lib = {
   info: null, // source whose info row is open
   dupes: null, // Map path -> number of files with the same audio, loaded on demand
   dupeGroups: [], // lists of paths with the same audio
+  dupeDiffers: new Set(), // paths in groups whose files differ in name or info
   scheme: null, // name scheme from the settings
   peaks: new Map(), // source -> small waveform (base64 levels) or null when unreadable
   peaksToken: 0,
@@ -57,7 +58,20 @@ async function loadSamples(force = false) {
 async function loadDupes() {
   const groups = await api("GET", "/api/samples/duplicates");
   lib.dupeGroups = groups;
+  markDiffering();
   lib.dupes = new Map(groups.flatMap((g) => g.map((p) => [p, g.length])));
+}
+
+// A group is settled when every file has the same name and the same info
+function markDiffering() {
+  const byPath = new Map(lib.items.map((s) => [s.path, s]));
+  const infoKey = (s) => JSON.stringify(Object.entries((s && s.meta) || {}).filter(([k]) => k !== "origin").sort());
+  lib.dupeDiffers = new Set();
+  for (const group of lib.dupeGroups) {
+    const names = new Set(group.map((p) => p.split("/").pop().toLowerCase()));
+    const infos = new Set(group.map((p) => infoKey(byPath.get(p))));
+    if (names.size > 1 || infos.size > 1) group.forEach((p) => lib.dupeDiffers.add(p));
+  }
 }
 
 function fillSelect(select, first, values) {
@@ -88,6 +102,7 @@ function sampleMatches(s, ignoreFolder = false) {
   if ($("smp-unused").checked && s.uses.length) return false;
   if ($("smp-noinfo").checked && hasInfo(s)) return false;
   if ($("smp-dupes").checked && !(lib.dupes && lib.dupes.has(s.path))) return false;
+  if ($("smp-dupes").checked && $("smp-dupes-diff").checked && !lib.dupeDiffers.has(s.path)) return false;
   if ($("smp-device").value && m.device !== $("smp-device").value) return false;
   if ($("smp-type").value && m.type !== $("smp-type").value) return false;
   if ($("smp-tag").value && !(m.tags || []).includes($("smp-tag").value)) return false;
@@ -144,7 +159,11 @@ function metaPills(s) {
   if (m.bpm) pills.push(el("span", { class: "meta-pill", title: "Tempo" }, `${+m.bpm.toFixed(1)} BPM`));
   if (m.key) pills.push(el("span", { class: "meta-pill", title: "Key or note" }, m.key));
   const same = lib.dupes && lib.dupes.get(s.path);
-  if (same) pills.push(el("span", { class: "meta-pill dupe", title: "Files with exactly the same audio, Info lists them" }, `identical ×${same}`));
+  if (same) {
+    const differs = lib.dupeDiffers.has(s.path);
+    pills.push(el("span", { class: "meta-pill dupe" + (differs ? "" : " same"), title: differs ? "Files with exactly the same audio, but other names or info; Info lists them" : "Files with exactly the same audio, name and info; Info lists them" },
+      `identical ×${same}${differs ? " · differs" : ""}`));
+  }
   return pills.length ? el("div", { class: "meta-pills" }, pills) : null;
 }
 
@@ -338,8 +357,13 @@ function infoPanel(s) {
         row("Analysis", tempo),
         row("Audio hash", el("code", { title: info.hash }, info.hash.slice(0, 12))),
         row("Same audio", info.identical.length
-          ? el("div", {}, info.identical.map((p) => el("div", {}, el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); $("smp-search").value = p.split("/").pop(); lib.folder = ""; renderSamples(); } }, p))),
-            el("button", { class: "small", style: "margin-top:4px", title: "Keep one of these files; projects use it instead of the others", onclick: () => mergeDialog([[info.path, ...info.identical]]) }, "Merge ..."))
+          ? el("div", {}, info.identical.map((x) => el("div", { class: "smp-same" },
+            el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); $("smp-search").value = x.path.split("/").pop(); lib.folder = ""; renderSamples(); } }, x.path),
+            x.same_name && x.same_info
+              ? el("span", { class: "meta-pill same", title: "Same audio, same file name, same info" }, "same name and info")
+              : [x.same_name ? null : el("span", { class: "meta-pill differs", title: "Same audio under another file name" }, "other name"),
+                x.same_info ? null : el("span", { class: "meta-pill differs", title: "Device, type, tags, tempo, key or notes differ" }, "other info")])),
+            el("button", { class: "small", style: "margin-top:4px", title: "Keep one of these files; projects use it instead of the others, copies that stay get its name and info", onclick: () => mergeDialog([[info.path, ...info.identical.map((x) => x.path)]]) }, "Merge ..."))
           : el("span", { class: "muted" }, "no other file")))),
       el("div", { class: "smp-info-actions" },
         el("button", { class: "small primary", onclick: () => namingDialog(s, "info") }, "Edit info"),
@@ -671,6 +695,7 @@ async function schemeDialog() {
 
 ["smp-search", "smp-project", "smp-sort", "smp-recordings", "smp-unused", "smp-noinfo", "smp-device", "smp-type", "smp-tag"].forEach((id) =>
   $(id).addEventListener("input", renderSamples));
+$("smp-dupes-diff").addEventListener("change", renderSamples);
 $("smp-dupes").addEventListener("change", async () => {
   if ($("smp-dupes").checked && !lib.dupes) {
     try { await loadDupes(); } catch (err) { toast(err.message, true); }

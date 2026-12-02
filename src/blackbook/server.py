@@ -1225,6 +1225,16 @@ def create_app(
         except (WavError, OSError) as exc:
             raise HTTPException(400, str(exc)) from exc
         items = samplelib.sample_index(card.root, include_factory=True, cache=wav_cache)
+        meta = samplemeta.SampleMeta(card.root)
+        own = {k: v for k, v in meta.get(rel).items() if k in samplemeta.INFO_FIELDS}
+        identical = []
+        for other in samplemeta.identical_to(card.root, path, items):
+            info_other = {k: v for k, v in meta.get(other).items() if k in samplemeta.INFO_FIELDS}
+            identical.append({
+                "path": other,
+                "same_name": other.rsplit("/", 1)[-1].casefold() == path.name.casefold(),
+                "same_info": info_other == own,
+            })
         return {
             "path": rel,
             "format": info.describe(),
@@ -1233,7 +1243,7 @@ def create_app(
             "size": path.stat().st_size,
             "hash": samplemeta.audio_hash(path),
             "meta": {k: v for k, v in samplemeta.SampleMeta(card.root).get(rel).items() if k in samplemeta.FIELDS},
-            "identical": samplemeta.identical_to(card.root, path, items),
+            "identical": identical,
         }
 
     @app.put("/api/sample/meta")

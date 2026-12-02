@@ -53,7 +53,10 @@ def test_meta_follows_rename_copy_and_delete(card: Path, tmp_path: Path) -> None
         client.post("/api/sample/rename", json={"source": "card:Samples/LXR/BD_LXR_DIRT_001.wav", "name": "BD_LXR_DIRT_002", "apply": True})
         info = client.get("/api/sample/info", params={"src": "card:Samples/LXR/BD_LXR_DIRT_002.wav"}).json()
         assert info["meta"]["notes"] == "first\nsecond line"
-        assert "Projects/Song/RC000002.wav" in info["identical"]
+        same = {i["path"]: i for i in info["identical"]}
+        assert same["Projects/Song/RC000002.wav"]["same_name"] is False
+        # The copy got notes the original does not have
+        assert same["Projects/Song/RC000002.wav"]["same_info"] is False
 
         client.post("/api/sample/delete", json={"source": "card:Projects/Song/RC000002.wav"})
         assert "Projects/Song/RC000002.wav" not in json.loads((card / samplemeta.META_NAME).read_text())["samples"]
