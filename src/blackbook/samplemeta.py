@@ -1,6 +1,6 @@
 """Sample metadata of blackbook, kept in one JSON file at the root of the card.
 
-The blackbox knows no tags for samples. Device, type, tags, tempo, key and a comment live in
+The blackbox knows no tags for samples. Device, type, tags, tempo, key and free notes live in
 `blackbook-meta.json`, keyed by the card relative path. Each entry also holds the audio hash and the
 frame count, so an entry whose file was renamed outside blackbook finds its file again, and identical
 audio is found whatever the file is called.
@@ -16,7 +16,7 @@ from pathlib import Path
 from .wav import WavError, read_info
 
 META_NAME = "blackbook-meta.json"
-FIELDS = ("device", "type", "tags", "bpm", "key", "comment", "origin")
+FIELDS = ("device", "type", "tags", "bpm", "key", "notes", "origin")
 # Bytes read at a time while hashing
 CHUNK = 1 << 20
 

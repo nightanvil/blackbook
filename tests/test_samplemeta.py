@@ -39,7 +39,7 @@ def test_meta_follows_rename_copy_and_delete(card: Path, tmp_path: Path) -> None
         # The test card holds several files with the same audio
         assert "Projects/Song/RC000001.wav" in plan["identical"]
         assert not (card / "Samples" / "LXR").exists()
-        done = client.post("/api/sample/copy", json={"source": src, "folder": "Samples/LXR", "name": "BD_LXR_DIRT_001", "fields": {"comment": "first"}, "apply": True}).json()
+        done = client.post("/api/sample/copy", json={"source": src, "folder": "Samples/LXR", "name": "BD_LXR_DIRT_001", "fields": {"notes": "first\nsecond line"}, "apply": True}).json()
         assert done["source"] == "card:Samples/LXR/BD_LXR_DIRT_001.wav"
         assert (card / "Samples" / "LXR" / "BD_LXR_DIRT_001.wav").read_bytes() == (card / "Projects" / "Song" / "RC000002.wav").read_bytes()
         assert client.post("/api/sample/copy", json={"source": src, "folder": "Samples/LXR", "name": "BD_LXR_DIRT_001"}).status_code == 400
@@ -47,12 +47,12 @@ def test_meta_follows_rename_copy_and_delete(card: Path, tmp_path: Path) -> None
 
         index = {s["path"]: s for s in client.get("/api/samples").json()}
         copy = index["Samples/LXR/BD_LXR_DIRT_001.wav"]["meta"]
-        assert copy["device"] == "LXR" and copy["comment"] == "first" and copy["origin"] == "Projects/Song/RC000002.wav"
+        assert copy["device"] == "LXR" and copy["notes"] == "first\nsecond line" and copy["origin"] == "Projects/Song/RC000002.wav"
         assert index["Projects/Song/RC000002.wav"]["meta"]["type"] == "BD"
 
         client.post("/api/sample/rename", json={"source": "card:Samples/LXR/BD_LXR_DIRT_001.wav", "name": "BD_LXR_DIRT_002", "apply": True})
         info = client.get("/api/sample/info", params={"src": "card:Samples/LXR/BD_LXR_DIRT_002.wav"}).json()
-        assert info["meta"]["comment"] == "first"
+        assert info["meta"]["notes"] == "first\nsecond line"
         assert "Projects/Song/RC000002.wav" in info["identical"]
 
         client.post("/api/sample/delete", json={"source": "card:Projects/Song/RC000002.wav"})

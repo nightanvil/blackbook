@@ -29,13 +29,20 @@ class WaveView {
     this.selectedMarker = null;
     this.drag = null;
     // Window listeners exist only while dragging, so discarded views leave nothing behind
-    this.onMove = (ev) => this.mouseMove(ev);
+    this.onMove = (ev) => { this.lastMove = ev; this.mouseMove(ev); };
     this.onUp = () => {
       window.removeEventListener("mousemove", this.onMove);
       window.removeEventListener("mouseup", this.onUp);
+      this.stopEdgeScroll();
       this.mouseUp();
     };
+    // While a drag holds the mouse past the left or right edge, the view scrolls on its own
+    this.edgeTimer = null;
+    this.lastMove = null;
+    // Scrollbar below the canvas, inserted on the first draw and shown while zoomed in
+    this.bar = null;
     canvas.addEventListener("mousedown", (ev) => {
+      if (ev.button === 1) { this.startPan(ev); return; }
       this.mouseDown(ev);
       if (this.drag) {
         window.addEventListener("mousemove", this.onMove);
@@ -124,6 +131,74 @@ class WaveView {
     }
   }
 
+  // ---- scrolling while zoomed ----
+
+  startPan(ev) {
+    // Middle mouse button drags the view sideways
+    ev.preventDefault();
+    const startX = ev.clientX, startView = this.viewStart;
+    const perPixel = (this.viewEnd - this.viewStart) / this.width();
+    const move = (e) => this.scroll(Math.round(startView - (e.clientX - startX) * perPixel) - this.viewStart);
+    const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
+    window.addEventListener("mousemove", move);
+    window.addEventListener("mouseup", up);
+  }
+
+  edgeScroll() {
+    const ev = this.lastMove;
+    if (!this.drag || !ev || this.drag.kind === "cursor") return this.stopEdgeScroll();
+    const rect = this.canvas.getBoundingClientRect();
+    const x = ev.clientX - rect.left;
+    const over = x < 0 ? x : x > rect.width ? x - rect.width : 0;
+    if (!over || (this.viewEnd - this.viewStart) >= this.frames) return this.stopEdgeScroll();
+    const span = this.viewEnd - this.viewStart;
+    this.scroll(Math.round(Math.sign(over) * span * Math.min(0.08, 0.01 + Math.abs(over) / 2000)));
+    this.mouseMove(ev);
+  }
+
+  stopEdgeScroll() {
+    if (this.edgeTimer) clearInterval(this.edgeTimer);
+    this.edgeTimer = null;
+  }
+
+  updateScrollbar() {
+    const canvas = this.canvas;
+    if (!this.bar && canvas.parentNode) {
+      const stale = canvas.nextElementSibling;
+      if (stale && stale.classList.contains("wave-scroll")) stale.remove();
+      const thumb = document.createElement("div");
+      thumb.className = "wave-thumb";
+      const bar = document.createElement("div");
+      bar.className = "wave-scroll";
+      bar.title = "Drag to scroll the zoomed waveform, click to jump";
+      bar.append(thumb);
+      canvas.after(bar);
+      this.bar = bar;
+      bar.addEventListener("mousedown", (ev) => {
+        if (ev.button !== 0 || !this.frames) return;
+        ev.preventDefault();
+        const rect = bar.getBoundingClientRect();
+        const span = this.viewEnd - this.viewStart;
+        const left = (this.viewStart / this.frames) * rect.width;
+        const right = (this.viewEnd / this.frames) * rect.width;
+        const x = ev.clientX - rect.left;
+        // A click beside the thumb centers the view there; then the thumb follows the mouse
+        if (x < left || x > right) this.scroll(Math.round((x / rect.width) * this.frames - span / 2) - this.viewStart);
+        const startX = ev.clientX, startView = this.viewStart;
+        const move = (e) => this.scroll(Math.round(startView + ((e.clientX - startX) / rect.width) * this.frames) - this.viewStart);
+        const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
+        window.addEventListener("mousemove", move);
+        window.addEventListener("mouseup", up);
+      });
+    }
+    if (!this.bar) return;
+    const zoomed = this.frames > 0 && this.viewEnd - this.viewStart < this.frames;
+    this.bar.classList.toggle("zoomed", zoomed);
+    const thumb = this.bar.firstChild;
+    thumb.style.left = zoomed ? `${(this.viewStart / this.frames) * 100}%` : "0";
+    thumb.style.width = zoomed ? `${Math.max(1, ((this.viewEnd - this.viewStart) / this.frames) * 100)}%` : "100%";
+  }
+
   // ---- mouse ----
 
   mouseDown(ev) {
@@ -178,6 +253,8 @@ class WaveView {
   mouseMove(ev) {
     if (!this.drag) return;
     const rect = this.canvas.getBoundingClientRect();
+    const outside = ev.clientX < rect.left || ev.clientX > rect.right;
+    if (outside && !this.edgeTimer && this.drag.kind !== "cursor") this.edgeTimer = setInterval(() => this.edgeScroll(), 30);
     const frame = this.snapFrame(this.frameAt(ev.clientX - rect.left));
     if (this.drag.kind === "cursor") return;
     if (this.drag.kind === "marker") {
@@ -234,6 +311,7 @@ class WaveView {
   // ---- drawing ----
 
   draw() {
+    this.updateScrollbar();
     const canvas = this.canvas;
     const dpr = window.devicePixelRatio || 1;
     const w = canvas.clientWidth, h = canvas.clientHeight;

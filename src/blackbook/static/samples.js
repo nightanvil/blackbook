@@ -89,7 +89,7 @@ function sampleMatches(s, ignoreFolder = false) {
   if (!ignoreFolder && lib.folder && s.folder !== lib.folder && !s.folder.startsWith(lib.folder + "/")) return false;
   if (where && !s.uses.some((u) => u.kind === "project" && u.name === where)) return false;
   if (q) {
-    const text = [s.path, ...s.uses.map((u) => u.name), m.device, m.type, ...(m.tags || []), m.key, m.comment].filter(Boolean).join(" ").toLowerCase();
+    const text = [s.path, ...s.uses.map((u) => u.name), m.device, m.type, ...(m.tags || []), m.key, m.notes].filter(Boolean).join(" ").toLowerCase();
     if (!q.split(/\s+/).every((word) => text.includes(word))) return false;
   }
   return true;
@@ -272,7 +272,7 @@ function infoPanel(s) {
         row("Tags", (m.tags || []).join(", ")),
         row("Tempo", m.bpm ? `${m.bpm} BPM` : ""),
         row("Key, note", m.key),
-        row("Comment", m.comment),
+        row("Notes", m.notes ? el("div", { class: "nd-notes-text" }, m.notes) : ""),
         row("Copied from", m.origin),
         row("Analysis", tempo),
         row("Audio hash", el("code", { title: info.hash }, info.hash.slice(0, 12))),
@@ -340,7 +340,7 @@ async function namingDialog(s, mode) {
   const m = s.meta || {};
   const f = {
     device: m.device || "", type: m.type || "", tags: [...(m.tags || [])], key: m.key || "",
-    bpm: m.bpm || null, useBpm: !!m.bpm, comment: m.comment || "", folder: null, folderEdited: false,
+    bpm: m.bpm || null, useBpm: !!m.bpm, notes: m.notes || "", folder: null, folderEdited: false,
   };
   let analysis = null;
   let identical = null; // files with the same audio, shown before a copy
@@ -356,7 +356,7 @@ async function namingDialog(s, mode) {
     const folder = folderOf();
     return `${prefix}_${String(nextNumber(folder, prefix, mode === "rename" ? s.source : null)).padStart(3, "0")}.wav`;
   };
-  const fields = () => ({ device: f.device, type: f.type, tags: f.tags, key: f.key, bpm: f.useBpm || mode === "info" ? f.bpm : (m.bpm || null), comment: f.comment });
+  const fields = () => ({ device: f.device, type: f.type, tags: f.tags, key: f.key, bpm: f.useBpm || mode === "info" ? f.bpm : (m.bpm || null), notes: f.notes });
 
   const chip = (label, on, title, onclick) => el("button", { type: "button", class: "chip" + (on ? " on" : ""), title, onclick }, label);
   const section = (label, ...content) => el("div", { class: "nd-section" }, el("div", { class: "label" }, label), ...content);
@@ -418,7 +418,7 @@ async function namingDialog(s, mode) {
                 .map((c) => chip(`${c.bpm.toFixed(1)}`, f.bpm && Math.abs(f.bpm - c.bpm) < 0.05, "From the tempo analysis", () => { f.bpm = c.bpm; f.useBpm = true; render(done); }))),
           el("input", { type: "text", value: f.key, placeholder: "Key or note: Am, C2", class: "nd-key" + (keyBad ? " bad" : ""), maxlength: 4,
             oninput: (ev) => { f.key = ev.target.value.trim(); refresh(); } }))),
-      section("Comment", el("input", { type: "text", value: f.comment, class: "nd-comment", placeholder: "Only in blackbook, not in the name", oninput: (ev) => { f.comment = ev.target.value; } })),
+      section("Notes", el("textarea", { class: "nd-notes", rows: 4, placeholder: "Free notes: patch settings, how it was recorded, ideas. Only in blackbook, not in the name", oninput: (ev) => { f.notes = ev.target.value; } }, f.notes)),
       mode === "copy" ? section("Folder", el("input", { type: "text", value: folderOf(), class: "nd-folder", oninput: (ev) => { f.folder = ev.target.value.trim().replace(/\/+$/, ""); f.folderEdited = true; refresh(); } })) : null,
       mode === "info" ? null : el("div", { class: "nd-preview" + (tooLong ? " warn" : "") },
         ready ? [el("span", { class: "muted" }, folderOf() + "/"), el("b", {}, name), el("span", { class: "nd-count" }, ` ${name.length} / ${NAME_LIMIT}`)]

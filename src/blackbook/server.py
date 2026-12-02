@@ -1192,7 +1192,7 @@ def create_app(
 
     @app.put("/api/sample/meta")
     def sample_meta(body: SampleMetaIn) -> dict:
-        """Store device, type, tags, tempo, key and comment of a sample in the metadata file of the card."""
+        """Store device, type, tags, tempo, key and notes of a sample in the metadata file of the card."""
         _path, rel = card_wav(body.source)
         meta = samplemeta.SampleMeta(card.root)
         if meta.path.is_file():
