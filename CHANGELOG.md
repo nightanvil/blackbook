@@ -5,6 +5,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-02
+
 ### Fixed
 
 - Tempo analysis of very short files (under about half a second, single hits) failed with an internal server error in the audio editor; such files are now reported as having no clear pulse.
@@ -250,7 +252,8 @@ First public, very early version.
 - Update check against GitHub releases with in-place update and restart prompt.
 - Dark and light theme, built-in help, Ko-fi and GitHub links, running version in the top bar with a restart hint after code changes.
 
-[Unreleased]: https://github.com/nightanvil/blackbook/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/nightanvil/blackbook/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/nightanvil/blackbook/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/nightanvil/blackbook/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/nightanvil/blackbook/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/nightanvil/blackbook/compare/v0.3.0...v0.3.1
