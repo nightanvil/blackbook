@@ -32,7 +32,8 @@ def usage_map(card_root: Path) -> dict[str, list[dict]]:
     return uses
 
 
-def sample_index(card_root: Path, include_factory: bool = False) -> list[dict]:
+def sample_index(card_root: Path, include_factory: bool = False, cache=None) -> list[dict]:
+    """Every WAV in the user folders (and the factory folder on request); cache is a WavCache or None."""
     uses = usage_map(card_root)
     roots = USER_ROOTS + ((FACTORY_ROOT,) if include_factory else ())
     result: list[dict] = []
@@ -62,8 +63,12 @@ def sample_index(card_root: Path, include_factory: bool = False) -> list[dict]:
             }
             if not factory:
                 try:
-                    info = read_info(path)
-                    entry.update(duration=round(info.duration, 3), frames=info.frames, channels=info.channels, rate=info.sample_rate, bits=info.bits)
+                    if cache is not None:
+                        head = cache.info(path)
+                        entry.update(duration=head["duration"], frames=head["frames"], channels=head["channels"], rate=head["rate"], bits=head["bits"])
+                    else:
+                        info = read_info(path)
+                        entry.update(duration=round(info.duration, 3), frames=info.frames, channels=info.channels, rate=info.sample_rate, bits=info.bits)
                 except (WavError, OSError):
                     pass
             result.append(entry)

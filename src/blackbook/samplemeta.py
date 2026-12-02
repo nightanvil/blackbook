@@ -21,14 +21,17 @@ FIELDS = ("device", "type", "tags", "bpm", "key", "notes", "origin")
 CHUNK = 1 << 20
 
 _hash_cache: dict[tuple[str, int, int], str] = {}
+# Persistent cache (wavcache.WavCache) set by the server; hashes survive a restart there
+store = None
 
 
 def audio_hash(path: Path) -> str:
     """SHA-1 over the format and the sample data; chunks such as cue markers or tempo do not count."""
     stat = path.stat()
     key = (str(path), stat.st_mtime_ns, stat.st_size)
-    cached = _hash_cache.get(key)
+    cached = _hash_cache.get(key) or (store.get_hash(path) if store is not None else None)
     if cached:
+        _hash_cache[key] = cached
         return cached
     info = read_info(path)
     digest = hashlib.sha1(f"{info.format_tag}:{info.channels}:{info.sample_rate}:{info.bits}:".encode())
@@ -45,6 +48,8 @@ def audio_hash(path: Path) -> str:
     if len(_hash_cache) > 20000:
         _hash_cache.clear()
     _hash_cache[key] = value
+    if store is not None:
+        store.put_hash(path, value)
     return value
 
 

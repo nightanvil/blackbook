@@ -18,9 +18,10 @@ from collections import deque
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
@@ -41,6 +42,7 @@ from . import (
     stretch,
     templates,
     updater,
+    wavcache,
 )
 from . import (
     log as applog,
@@ -68,7 +70,7 @@ log = logging.getLogger("blackbook.server")
 
 STATIC_DIR = Path(__file__).parent / "static"
 # Requests that run all the time while the page is open; logged only when slow or failing
-QUIET_PATHS = ("/static/", "/api/audio", "/api/pcm", "/api/card/status", "/api/progress", "/api/log", "/api/wavinfo", "/api/bpm")
+QUIET_PATHS = ("/static/", "/api/audio", "/api/pcm", "/api/card/status", "/api/progress", "/api/log", "/api/wavinfo", "/api/bpm", "/api/samples/peaks")
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 # Requests that change files on the card; they run one after the other
@@ -548,6 +550,9 @@ def create_app(
     app.state.restart_requested = False
     # One write to the card at a time; a second click while a save runs gets a clear answer instead of a race
     write_lock = threading.Lock()
+    # Format, hash and small waveform per WAV, next to the settings, so tests stay in their own folder
+    wav_cache = wavcache.WavCache(settings.SETTINGS_PATH.parent / "cache" / "wavcache.json")
+    samplemeta.store = wav_cache
     progress: dict = {"active": False, "what": "", "step": "", "done": 0, "total": 0}
 
     @app.middleware("http")
@@ -1151,14 +1156,28 @@ def create_app(
         """Every WAV on the card with the patches and projects that use it."""
         if not active_present():
             raise HTTPException(409, "card not connected")
-        return samplemeta.SampleMeta(card.root).attach(samplelib.sample_index(card.root, factory))
+        items = samplemeta.SampleMeta(card.root).attach(samplelib.sample_index(card.root, factory, wav_cache))
+        wav_cache.save()
+        return items
+
+    @app.get("/api/samples/peaks")
+    def samples_peaks(src: Annotated[list[str] | None, Query()] = None) -> dict:
+        """Small waveforms of card samples, from the local cache or read once."""
+        if not active_present():
+            raise HTTPException(409, "card not connected")
+        paths: dict[str, Path] = {}
+        for source in (src or [])[:200]:
+            if source.partition(":")[0] == "card":
+                paths[source] = sources.resolve(source)
+        found = wavcache.peaks_for(wav_cache, list(paths.values()))
+        return {source: found.get(str(path)) for source, path in paths.items()}
 
     @app.get("/api/samples/duplicates")
     def samples_duplicates() -> list[list[str]]:
         """Groups of user samples with identical audio, whatever their names."""
         if not active_present():
             raise HTTPException(409, "card not connected")
-        return samplemeta.duplicate_groups(card.root, samplelib.sample_index(card.root))
+        return samplemeta.duplicate_groups(card.root, samplelib.sample_index(card.root, cache=wav_cache))
 
     def card_wav(source: str) -> tuple[Path, str]:
         if source.partition(":")[0] != "card":
@@ -1178,7 +1197,7 @@ def create_app(
             info = read_info(path)
         except (WavError, OSError) as exc:
             raise HTTPException(400, str(exc)) from exc
-        items = samplelib.sample_index(card.root, include_factory=True)
+        items = samplelib.sample_index(card.root, include_factory=True, cache=wav_cache)
         return {
             "path": rel,
             "format": info.describe(),
@@ -1234,7 +1253,7 @@ def create_app(
             errors.append(f"{name} already exists in {folder}")
         if errors:
             raise HTTPException(400, "; ".join(errors))
-        items = samplelib.sample_index(card.root)
+        items = samplelib.sample_index(card.root, cache=wav_cache)
         summary = {
             "path": rel,
             "new_path": f"{folder}/{name}",

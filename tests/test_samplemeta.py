@@ -106,3 +106,32 @@ def test_batch_trims_and_raises_and_adjusts_references(card: Path, tmp_path: Pat
         assert 20 * np.log10(np.max(np.abs(out))) == pytest.approx(audioedit.AUTO_GAIN_DB, abs=0.05)
         assert client.post("/api/samples/batch", json={"sources": ["card:Samples/Own/a.wav"]}).status_code == 400
         assert client.post("/api/samples/batch", json={"sources": ["card:Patches/OneShots/Kit A/Kick.wav"], "gain": True}).status_code == 403
+
+
+def test_wav_cache_reads_a_file_once_and_again_after_a_change(tmp_path: Path, monkeypatch) -> None:
+    import base64
+    import os
+
+    from blackbook import wavcache
+
+    wav = make_wav(tmp_path / "a.wav", frames=2000)
+    cache = wavcache.WavCache(tmp_path / "cache" / "c.json")
+    assert cache.info(wav)["frames"] == 2000
+    assert len(base64.b64decode(cache.peaks(wav))) == wavcache.PEAK_POINTS
+    cache.save()
+    calls = []
+    monkeypatch.setattr(wavcache, "read_info", lambda p: calls.append(p) or (_ for _ in ()).throw(AssertionError("read")))
+    again = wavcache.WavCache(tmp_path / "cache" / "c.json")
+    assert again.info(wav)["frames"] == 2000 and not calls
+    make_wav(wav, frames=3000)
+    os.utime(wav, ns=(1, 1))
+    monkeypatch.undo()
+    assert again.info(wav)["frames"] == 3000
+
+
+def test_peaks_endpoint(card: Path, tmp_path: Path) -> None:
+    with client_for(card, tmp_path) as client:
+        client.get("/api/samples")
+        peaks = client.get("/api/samples/peaks", params=[("src", "card:Samples/Pack/BD.wav"), ("src", "inbox:x.wav")]).json()
+        assert list(peaks) == ["card:Samples/Pack/BD.wav"] and peaks["card:Samples/Pack/BD.wav"]
+    assert (tmp_path / "settings" / "cache" / "wavcache.json").is_file()

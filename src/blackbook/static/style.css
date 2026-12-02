@@ -936,3 +936,8 @@ label > .cc-badge { margin-top: 2px; }
 .wave-scroll:hover .wave-thumb { opacity: 1; }
 .nd-notes { width: 100%; resize: vertical; font: inherit; }
 .nd-notes-text { white-space: pre-wrap; }
+.smp-table td.smp-pick { width: 1%; padding: 5px 2px 5px 4px; }
+.smp-table td.smp-pick input { width: auto; padding: 0; margin: 0; }
+.smp-table td.smp-play { width: 1%; padding-left: 4px; padding-right: 6px; }
+.smp-table td.smp-wave { width: 1%; padding: 4px 10px; }
+.smp-mini { display: block; width: 140px; height: 28px; color: color-mix(in srgb, var(--accent) 75%, var(--muted)); cursor: pointer; }

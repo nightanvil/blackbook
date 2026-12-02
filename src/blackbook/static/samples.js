@@ -10,6 +10,8 @@ const lib = {
   info: null, // source whose info row is open
   dupes: null, // Map path -> number of files with the same audio, loaded on demand
   scheme: null, // name scheme from the settings
+  peaks: new Map(), // source -> small waveform (base64 levels) or null when unreadable
+  peaksToken: 0,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -37,6 +39,7 @@ async function loadSamples(force = false) {
     [lib.items] = await Promise.all([api("GET", "/api/samples" + (wantFactory ? "?factory=true" : "")), loadScheme()]);
     lib.factory = wantFactory;
     lib.dupes = null;
+    lib.peaks.clear();
     const present = new Set(lib.items.map((s) => s.source));
     lib.sel = new Set([...lib.sel].filter((s) => present.has(s)));
     if ($("smp-dupes").checked) await loadDupes();
@@ -168,15 +171,16 @@ function renderSamples() {
   const rows = [];
   for (const s of shown) {
     rows.push(el("tr", { class: lib.sel.has(s.source) ? "picked" : "" },
-      el("td", {}, s.factory ? null : el("input", {
+      el("td", { class: "smp-pick" }, s.factory ? null : el("input", {
         type: "checkbox", checked: lib.sel.has(s.source), title: "Select for Auto trim and Auto gain",
         onchange: (ev) => { if (ev.target.checked) lib.sel.add(s.source); else lib.sel.delete(s.source); renderSamples(); },
       })),
-      el("td", {}, el("button", { class: "small playbtn", "data-src": s.source, onclick: () => play(s.source) })),
+      el("td", { class: "smp-play" }, el("button", { class: "small playbtn", "data-src": s.source, onclick: () => play(s.source) })),
       el("td", { class: "smp-name" },
         el("div", {}, s.recording ? el("span", { class: "rec-dot", title: "Recording" }) : null, s.name),
         el("div", { class: "muted smp-folder" }, s.folder),
         metaPills(s)),
+      el("td", { class: "smp-wave" }, el("canvas", { class: "smp-mini", "data-src": s.source, title: "Click to play", onclick: () => play(s.source) })),
       el("td", { class: "muted smp-dur" }, fmtDuration(s.duration)),
       el("td", { class: "smp-uses" }, s.uses.length ? s.uses.map(usePill) : el("span", { class: "use-pill unused" }, "unused")),
       el("td", { class: "sample-actions" },
@@ -189,7 +193,7 @@ function renderSamples() {
           title: s.uses.length ? "Used by a patch or project, it cannot be deleted" : "Delete the file from the card",
           onclick: () => deleteSample(s),
         }, "Delete"))));
-    if (lib.info === s.source) rows.push(el("tr", { class: "smp-info-row" }, el("td", { colspan: 6 }, infoPanel(s))));
+    if (lib.info === s.source) rows.push(el("tr", { class: "smp-info-row" }, el("td", { colspan: 7 }, infoPanel(s))));
   }
   fill(list,
     el("div", { class: "smp-head" },
@@ -200,6 +204,48 @@ function renderSamples() {
     el("table", { class: "samples-table smp-table" }, el("tbody", {}, rows)),
     items.length > 1000 ? el("p", { class: "muted", style: "padding:8px" }, `Showing the first 1000 of ${items.length}. Narrow the search.`) : null);
   markPlaying();
+  loadPeaks(shown);
+}
+
+// Small waveforms: known ones are drawn at once, the rest is fetched in chunks from the top
+function drawMini(canvas, b64) {
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  if (!w || !h) return;
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+  if (!b64) return;
+  const raw = atob(b64);
+  const n = raw.length;
+  ctx.fillStyle = getComputedStyle(canvas).color;
+  const step = w / n;
+  for (let i = 0; i < n; i++) {
+    const v = raw.charCodeAt(i) / 255;
+    const bar = Math.max(1, v * (h - 2));
+    ctx.fillRect(i * step, (h - bar) / 2, Math.max(1, step - 0.5), bar);
+  }
+}
+
+async function loadPeaks(items) {
+  const token = ++lib.peaksToken;
+  const paint = (source) => {
+    document.querySelectorAll(`#smp-list canvas.smp-mini[data-src="${CSS.escape(source)}"]`).forEach((c) => drawMini(c, lib.peaks.get(source)));
+  };
+  items.forEach((s) => { if (lib.peaks.has(s.source)) paint(s.source); });
+  const missing = items.map((s) => s.source).filter((src) => !lib.peaks.has(src));
+  for (let i = 0; i < missing.length; i += 40) {
+    const chunk = missing.slice(i, i + 40);
+    let found;
+    try {
+      found = await api("GET", "/api/samples/peaks?" + chunk.map((src) => "src=" + encodeURIComponent(src)).join("&"));
+    } catch (_) { return; }
+    chunk.forEach((src) => lib.peaks.set(src, found[src] ?? null));
+    if (token !== lib.peaksToken) return;
+    chunk.forEach(paint);
+  }
 }
 
 // Selection and Auto trim / Auto gain for the selected samples
