@@ -243,3 +243,49 @@ def test_sample_index_and_delete(card: Path, tmp_path: Path, monkeypatch) -> Non
         assert client.post("/api/sample/delete", json={"source": "card:Projects/Song/RC000002.wav"}).json() == {"deleted": "Projects/Song/RC000002.wav"}
     assert not (card / "Projects" / "Song" / "RC000002.wav").exists()
     assert list((tmp_path / "copies").rglob("RC000002.wav"))
+
+
+def test_auto_trim_keeps_the_attack_and_fades_the_cut_end() -> None:
+    rate = 1000
+    tone = 0.5 * np.sin(np.arange(400) * 2 * np.pi / 50).astype(np.float32)
+    data = np.concatenate([np.zeros(100, np.float32), tone, np.zeros(300, np.float32)]).reshape(-1, 1)
+    data[50:100] = 1e-5  # noise below the threshold before the attack
+    start, end = audioedit.trim_range(data, rate)
+    assert 95 <= start <= 101
+    assert end == 100 + 400 - np.argmax(np.abs(tone[::-1]) > 10 ** (-60 / 20))
+    out = audioedit.trimmed(data, rate, start, end)
+    assert len(out) == end - start
+    assert out[-1, 0] == pytest.approx(0, abs=1e-6)
+    with pytest.raises(audioedit.EditError):
+        audioedit.trim_range(np.zeros((100, 1), np.float32), rate)
+
+
+def test_auto_trim_and_gain_are_single_undo_steps(tmp_path: Path) -> None:
+    rate = 8000
+    tone = 0.1 * np.sin(np.arange(4000) * 2 * np.pi / 80)
+    data = np.concatenate([np.zeros(800), tone, np.zeros(1600)])
+    src = tmp_path / "quiet.wav"
+    audioedit.write_wav(src, data.astype(np.float32).reshape(-1, 1), rate, 24, False)
+    editor = audioedit.Editor()
+    session = editor.open(src, "card:quiet.wav")
+    assert session.state()["peak_db"] == pytest.approx(-20, abs=0.1)
+    start, end = editor.auto_trim(session)
+    assert len(session.data) == end - start < len(data)
+    assert session.map_position(900) == 900 - start
+    editor.auto_gain(session)
+    assert session.state()["peak_db"] == pytest.approx(audioedit.AUTO_GAIN_DB, abs=0.01)
+    editor.undo(session)
+    editor.undo(session)
+    assert len(session.data) == len(data)
+
+
+def test_auto_and_tempo_api(card: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
+    app = create_app(card, [], tmp_path / "copies", inbox_dir=tmp_path / "inbox")
+    with TestClient(app) as client:
+        sid = client.post("/api/audio-edit/open", json={"source": "card:Samples/Pack/BD.wav"}).json()["id"]
+        state = client.post(f"/api/audio-edit/{sid}/auto", json={"kind": "gain", "value": -1}).json()
+        assert state["peak_db"] == pytest.approx(-1, abs=0.01) and state["can_undo"]
+        assert client.post(f"/api/audio-edit/{sid}/auto", json={"kind": "nope"}).status_code == 400
+        tempo = client.get(f"/api/audio-edit/{sid}/bpm").json()
+        assert "uncertain" in tempo and "alternatives" in tempo

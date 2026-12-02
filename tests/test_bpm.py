@@ -54,3 +54,12 @@ def test_bpm_endpoint(tmp_path):
     data = client.get("/api/bpm", params={"src": "card:loop.wav"}).json()
     assert data["bpm"] == pytest.approx(120, abs=0.1) and data["beats"] == 16
     assert client.get("/api/bpm", params={"src": "card:missing.wav"}).status_code in (400, 404)
+
+
+def test_file_cut_off_the_beat_gets_the_free_pulse() -> None:
+    for tempo in (97, 135):
+        beat = int(RATE * 60 / tempo)
+        r = bpm.estimate(clicks(tempo, 16)[: beat * 15 + RATE // 5], RATE)
+        assert not r["uncertain"] and r["beats"] is None
+        # Half or double tempo fit a click track alike
+        assert any(r["bpm"] == pytest.approx(t, rel=0.01) for t in (tempo, tempo / 2, tempo * 2))

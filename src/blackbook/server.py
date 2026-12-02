@@ -245,6 +245,11 @@ class EditOpIn(BaseModel):
     value: float = 0.0
 
 
+class EditAutoIn(BaseModel):
+    kind: str
+    value: float | None = None
+
+
 class ZoneIn(BaseModel):
     # None: the file is missing on the card; the zone keeps its sample and only its mapping changes
     source: str | None
@@ -863,6 +868,28 @@ def create_app(
         except audioedit.EditError as exc:
             raise HTTPException(400, str(exc)) from exc
         return session.state()
+
+    @app.post("/api/audio-edit/{session_id}/auto")
+    def audio_edit_auto(session_id: str, body: EditAutoIn) -> dict:
+        """Auto trim (silence at both ends) or auto gain (loudest peak to a level) as one undo step."""
+        session = edit_session(session_id)
+        try:
+            if body.kind == "trim":
+                editor.auto_trim(session, audioedit.TRIM_THRESHOLD_DB if body.value is None else body.value)
+            elif body.kind == "gain":
+                editor.auto_gain(session, audioedit.AUTO_GAIN_DB if body.value is None else min(0.0, body.value))
+            else:
+                raise HTTPException(400, f"unknown kind: {body.kind}")
+        except audioedit.EditError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return session.state()
+
+    @app.get("/api/audio-edit/{session_id}/bpm")
+    def audio_edit_bpm(session_id: str) -> dict:
+        """Tempo estimate of the audio as it is in the editor, edits included."""
+        session = edit_session(session_id)
+        data = session.data
+        return bpm.estimate(data.mean(axis=1).astype(np.float32), session.sample_rate, len(data) / session.sample_rate)
 
     @app.post("/api/audio-edit/{session_id}/undo")
     def audio_edit_undo(session_id: str) -> dict:

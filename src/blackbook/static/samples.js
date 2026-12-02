@@ -44,22 +44,23 @@ function fillProjectFilter() {
   select.value = [...select.options].some((o) => o.value === current) ? current : "";
 }
 
-function sampleMatches(s) {
+function sampleMatches(s, ignoreFolder = false) {
   const q = document.getElementById("smp-search").value.trim().toLowerCase();
   const where = document.getElementById("smp-project").value;
   if (document.getElementById("smp-recordings").checked && !s.recording) return false;
   if (document.getElementById("smp-unused").checked && s.uses.length) return false;
-  if (lib.folder && s.folder !== lib.folder && !s.folder.startsWith(lib.folder + "/")) return false;
+  if (!ignoreFolder && lib.folder && s.folder !== lib.folder && !s.folder.startsWith(lib.folder + "/")) return false;
   if (where && !s.uses.some((u) => u.kind === "project" && u.name === where)) return false;
   if (q && !s.path.toLowerCase().includes(q) && !s.uses.some((u) => u.name.toLowerCase().includes(q))) return false;
   return true;
 }
 
-// Folder tree of all folders that hold samples, with the number of samples below each
+// Folder tree of all folders that hold samples; the counts follow every filter except the folder itself
 function renderTree() {
   const tree = document.getElementById("smp-tree");
   const root = { name: "", path: "", count: 0, children: new Map() };
   for (const s of lib.items) {
+    if (!sampleMatches(s, true)) continue;
     let node = root;
     root.count += 1;
     let path = "";

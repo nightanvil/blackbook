@@ -18,6 +18,12 @@ from .wav import FORMAT_FLOAT, FORMAT_PCM, WavError, read_audio, read_info
 
 MAX_SESSIONS = 32
 MAX_HISTORY = 50
+# Auto trim: level below which the start and the end count as silence, in dBFS
+TRIM_THRESHOLD_DB = -60.0
+# Auto trim: fade at a cut end, so the cut tail does not click
+TRIM_FADE_SECONDS = 0.005
+# Auto gain: peak level of the loudest sample, in dBFS
+AUTO_GAIN_DB = -0.3
 
 OPS = ("crop", "delete", "silence", "fade_in", "fade_out", "gain", "normalize", "reverse")
 
@@ -63,6 +69,7 @@ class Session:
             "can_undo": self.position > 0,
             "can_redo": self.position < len(self.history) - 1,
             "changed": self.position > 0,
+            "peak_db": peak_db(self.data),
         }
 
 
@@ -95,8 +102,23 @@ class Editor:
         self.sessions.pop(session_id, None)
 
     def apply(self, session: Session, op: str, start: int, end: int, value: float = 0.0) -> None:
-        result = apply_op(session.data, op, start, end, value)
-        chain = session.chains[session.position] + [(op, start, end)]
+        self.push(session, apply_op(session.data, op, start, end, value), [(op, start, end)])
+
+    def auto_trim(self, session: Session, threshold_db: float = TRIM_THRESHOLD_DB) -> tuple[int, int]:
+        """Cut the silence at both ends as one undo step; returns the kept range of the previous version."""
+        start, end = trim_range(session.data, session.sample_rate, threshold_db)
+        if (start, end) == (0, len(session.data)):
+            raise EditError(f"no silence below {threshold_db:g} dB at the start or the end")
+        self.push(session, trimmed(session.data, session.sample_rate, start, end), [("crop", start, end)])
+        return start, end
+
+    def auto_gain(self, session: Session, target_db: float = AUTO_GAIN_DB) -> None:
+        """Raise or lower the whole sample so its loudest peak sits at target_db."""
+        frames = len(session.data)
+        self.push(session, apply_op(session.data, "normalize", 0, frames, target_db), [("normalize", 0, frames)])
+
+    def push(self, session: Session, result: np.ndarray, ops: list[tuple[str, int, int]]) -> None:
+        chain = session.chains[session.position] + ops
         del session.history[session.position + 1:]
         del session.chains[session.position + 1:]
         session.history.append(result)
@@ -147,6 +169,46 @@ def apply_op(data: np.ndarray, op: str, start: int, end: int, value: float = 0.0
         part *= np.float32(10 ** (value / 20) / peak)
     elif op == "reverse":
         part[:] = part[::-1].copy()
+    return result
+
+
+def peak_db(data: np.ndarray) -> float | None:
+    """Level of the loudest sample in dBFS, None for silence."""
+    peak = float(np.max(np.abs(data))) if data.size else 0.0
+    return round(20 * float(np.log10(peak)), 2) if peak > 0 else None
+
+
+def trim_range(data: np.ndarray, rate: int, threshold_db: float = TRIM_THRESHOLD_DB) -> tuple[int, int]:
+    """Frames to keep after cutting the silence at both ends.
+
+    The start moves back to the zero crossing before the first frame above the threshold, so the attack
+    stays whole. The end is the frame after the last one above the threshold.
+    """
+    frames = len(data)
+    if frames == 0:
+        return 0, 0
+    level = np.max(np.abs(data), axis=1) if data.ndim > 1 else np.abs(data)
+    loud = np.nonzero(level > 10 ** (threshold_db / 20))[0]
+    if loud.size == 0:
+        raise EditError(f"the whole sample is below {threshold_db:g} dB")
+    first, last = int(loud[0]), int(loud[-1])
+    start = first
+    if first > 0:
+        mono = data[: first + 1].sum(axis=1)
+        signs = np.signbit(mono)
+        crossings = np.nonzero((signs[1:] != signs[:-1]) | (mono[1:] == 0))[0] + 1
+        crossings = crossings[crossings <= first]
+        start = int(crossings[-1]) if crossings.size and first - int(crossings[-1]) <= rate // 50 else first
+    return start, min(frames, last + 1)
+
+
+def trimmed(data: np.ndarray, rate: int, start: int, end: int) -> np.ndarray:
+    """data[start:end] with a short fade at the end when the end was cut."""
+    result = data[start:end].copy()
+    if end < len(data):
+        fade = min(len(result), max(1, int(rate * TRIM_FADE_SECONDS)))
+        ramp = np.cos(np.linspace(0.0, np.pi / 2, fade, dtype=np.float64)) ** 2
+        result[-fade:] *= ramp[:, None].astype(np.float32)
     return result
 
 

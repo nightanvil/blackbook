@@ -495,6 +495,8 @@ table.facts td { padding: 2px 12px 2px 0; vertical-align: top; }
 .ae-toolbar input[type=number] { width: 64px; }
 .ae-wave { display: block; width: 100%; height: 260px; border-radius: var(--radius); cursor: text; }
 .ae-status { margin-top: 6px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.ae-tempo { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; min-height: 26px; }
+.ae-tempo .chip { font-variant-numeric: tabular-nums; }
 .save-progress { margin-top: 14px; }
 .save-step { display: flex; align-items: center; gap: 8px; }
 .save-bar { height: 6px; margin-top: 8px; border-radius: 3px; background: var(--line); overflow: hidden; }

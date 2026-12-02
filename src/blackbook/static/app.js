@@ -1521,6 +1521,49 @@ async function openAudioEditor(source, target) {
     const response = await fetch(`/api/audio-edit/${session.id}/pcm`);
     v.setAudio(deinterleave(await response.arrayBuffer(), session.channels), session.sample_rate);
     status();
+    analyzeTempo();
+  };
+  // Tempo of the audio as it is in the editor; the grid follows the chosen candidate
+  const tempoBox = document.getElementById("ae-tempo");
+  const tempoView = { result: null, chosen: null, grid: false, version: -1 };
+  const showGrid = () => {
+    const c = tempoView.grid && tempoView.chosen;
+    v.beats = c ? (c.beats || (v.frames / session.sample_rate) * c.bpm / 60) : 0;
+    v.draw();
+  };
+  const renderTempo = () => {
+    const r = tempoView.result;
+    if (!r) return;
+    if (r.uncertain || !r.bpm) {
+      fill(tempoBox, el("span", { class: "muted" }, "Tempo: unsure, no clear pulse. Pads, drones, single hits and files under 2 s often have none."));
+      tempoView.chosen = null;
+      showGrid();
+      return;
+    }
+    const pick = (c) => { tempoView.chosen = c; renderTempo(); showGrid(); };
+    const label = (c) => `${c.bpm.toFixed(1)} BPM` + (c.beats ? ` · ${c.beats} beats` : "");
+    const options = [{ bpm: r.bpm, beats: r.beats }, ...r.alternatives.filter((a) => a.bpm !== r.bpm)].slice(0, 4);
+    fill(tempoBox,
+      el("span", {}, "Tempo "),
+      ...options.map((c) => el("button", {
+        class: "small chip" + (tempoView.chosen && tempoView.chosen.bpm === c.bpm ? " on" : ""),
+        title: c === options[0] ? `Best fit, confidence ${Math.round(r.confidence * 100)} %` : "Also fits; half and double tempo often score alike",
+        onclick: () => pick(c),
+      }, label(c))),
+      el("label", { class: "check", title: "Show the beats of the chosen tempo over the wave, a number marks every bar" },
+        el("input", { type: "checkbox", checked: tempoView.grid, onchange: (ev) => { tempoView.grid = ev.target.checked; showGrid(); } }), "Beat grid"));
+  };
+  const analyzeTempo = async () => {
+    if (tempoView.version === session.version && tempoView.result) return;
+    const version = session.version;
+    try {
+      const r = await api("GET", `/api/audio-edit/${session.id}/bpm`);
+      if (version !== session.version) return;
+      const keep = tempoView.chosen && [r, ...r.alternatives].find((c) => c.bpm && Math.abs(c.bpm - tempoView.chosen.bpm) < 0.5);
+      Object.assign(tempoView, { result: r, version, chosen: keep ? { bpm: keep.bpm, beats: keep.beats } : (r.bpm ? { bpm: r.bpm, beats: r.beats } : null) });
+      renderTempo();
+      showGrid();
+    } catch (err) { fill(tempoBox, el("span", { class: "err" }, err.message)); }
   };
   const sel = () => v.selection || { start: 0, end: v.frames };
   const status = () => {
@@ -1529,6 +1572,7 @@ async function openAudioEditor(source, target) {
     document.getElementById("ae-status").textContent = s
       ? `Selection ${s.start} to ${s.end} (${s.end - s.start} frames, ${fmtTime(s.end - s.start, rate)})  ·  file ${v.frames} frames, ${fmtTime(v.frames, rate)}`
       : `No selection, operations apply to the whole sample  ·  file ${v.frames} frames, ${fmtTime(v.frames, rate)}`;
+    document.getElementById("ae-status").textContent += session.peak_db == null ? "  ·  silent" : `  ·  peak ${session.peak_db.toFixed(1)} dBFS`;
     undoBtn.disabled = !session.can_undo;
     redoBtn.disabled = !session.can_redo;
   };
@@ -1540,6 +1584,13 @@ async function openAudioEditor(source, target) {
     } catch (err) { toast(err.message, true); return; }
     // The audio got shorter: the selection and a cursor behind the new end no longer fit
     if (op === "crop" || op === "delete") { v.selection = null; v.cursor = null; }
+    await reload();
+  };
+  const auto = async (kind, value) => {
+    try {
+      session = await api("POST", `/api/audio-edit/${session.id}/auto`, { kind, value });
+    } catch (err) { toast(err.message, true); return; }
+    if (kind === "trim") { v.selection = null; v.cursor = null; }
     await reload();
   };
   const history = async (which) => {
@@ -1556,7 +1607,8 @@ async function openAudioEditor(source, target) {
   };
 
   const gainInput = el("input", { type: "number", value: 3, step: 0.5, title: "dB" });
-  const normInput = el("input", { type: "number", value: -0.3, step: 0.1, max: 0, title: "Peak level in dB" });
+  const normInput = el("input", { type: "number", value: -0.3, step: 0.1, max: 0, title: "Peak level in dBFS for Normalize and Auto gain" });
+  const trimInput = el("input", { type: "number", value: -60, step: 1, max: -20, min: -96, title: "Level in dBFS below which the start and the end count as silence" });
   const undoBtn = el("button", { class: "small", title: "Undo (Ctrl+Z)", onclick: () => history("undo") }, "Undo");
   const redoBtn = el("button", { class: "small", title: "Redo (Ctrl+Shift+Z)", onclick: () => history("redo") }, "Redo");
   const btn = (label, title, fn) => el("button", { class: "small", title, onclick: fn }, label);
@@ -1576,7 +1628,11 @@ async function openAudioEditor(source, target) {
     el("div", { class: "grp" },
       btn("Gain", "Change the level by the given dB", () => run("gain", Number(gainInput.value))), gainInput, el("span", { class: "muted" }, "dB")),
     el("div", { class: "grp" },
-      btn("Normalize", "Raise the loudest peak to the given level", () => run("normalize", Number(normInput.value))), normInput, el("span", { class: "muted" }, "dB")),
+      btn("Auto trim", "Cut the silence at the start and the end; the attack stays whole, the cut end gets a 5 ms fade", () => auto("trim", Number(trimInput.value))), trimInput, el("span", { class: "muted" }, "dB")),
+    el("div", { class: "grp" },
+      btn("Normalize", "Raise the loudest peak of the selection to the given level", () => run("normalize", Number(normInput.value))),
+      btn("Auto gain", "Whole sample, ignores the selection: the loudest peak goes to the given level, as loud as it gets without clipping", () => auto("gain", Number(normInput.value))),
+      normInput, el("span", { class: "muted" }, "dBFS")),
     el("div", { class: "grp" }, undoBtn, redoBtn));
 
   const title = document.getElementById("ae-title");
@@ -2134,8 +2190,9 @@ function bpmAnalysis(pad, beats) {
     const alt = r.alternatives.filter((a) => a.beats && a.beats !== r.beats && a.score >= 0.6 * r.alternatives[0].score)
       .map((a) => `${a.bpm.toFixed(1)} BPM (${a.beats} beats)`).join(", ");
     const quality = r.confidence >= 0.6 ? "" : " (low confidence)";
-    box.replaceChildren(`Tempo analysis: ${r.bpm.toFixed(1)} BPM, ${r.beats} beats${quality}.${alt ? " Also fits: " + alt + "." : ""} `,
-      beats !== r.beats ? el("button", { class: "small", title: "Beat # from the analysis of the file",
+    const length = r.beats ? `${r.beats} beats` : "the file is not a whole number of beats long";
+    box.replaceChildren(`Tempo analysis: ${r.bpm.toFixed(1)} BPM, ${length}${quality}.${alt ? " Also fits: " + alt + "." : ""} `,
+      r.beats && beats !== r.beats ? el("button", { class: "small", title: "Beat # from the analysis of the file",
         onclick: () => { pad.params.beatcount = Math.min(512, r.beats); renderPadEditor(); } }, `Set Beat # to ${r.beats}`) : null);
   }).catch(() => { box.textContent = ""; });
   return box;

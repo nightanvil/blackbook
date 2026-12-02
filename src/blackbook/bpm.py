@@ -21,6 +21,8 @@ HOP = 256
 MIN_SCORE = 0.18
 # Onset peaks (99th percentile) over the mean of the onset curve; sustained sounds stay far below
 MIN_CLARITY = 6.0
+# A whole beat count scoring below this share of the free pulse means the file is cut off the beat
+FREE_PULSE_RATIO = 0.6
 # Longest part of a file that is analysed, in seconds
 MAX_SECONDS = 120.0
 
@@ -73,6 +75,19 @@ def _prior(bpm: float) -> float:
     return float(np.exp(-0.5 * (np.log2(bpm / 120.0) / 1.2) ** 2))
 
 
+def _free_peak(acf: np.ndarray, fps: float) -> dict | None:
+    """Strongest pulse of the autocorrelation in the tempo range, without a beat count."""
+    lags = np.arange(int(fps * 60 / MAX_BPM), min(len(acf) - 2, int(fps * 60 / MIN_BPM)))
+    if len(lags) == 0:
+        return None
+    peak = int(lags[np.argmax(acf[lags] * np.array([_prior(60.0 * fps / lag) for lag in lags]))])
+    # Parabolic interpolation between the neighbouring lags for a tempo finer than one frame
+    a, b, c = acf[peak - 1], acf[peak], acf[peak + 1]
+    shift = 0.5 * (a - c) / (a - 2 * b + c) if (a - 2 * b + c) != 0 else 0.0
+    bpm = 60.0 * fps / (peak + float(np.clip(shift, -0.5, 0.5)))
+    return {"bpm": round(bpm, 2), "beats": None, "score": round(float(acf[peak]), 3)}
+
+
 def estimate(mono: np.ndarray, rate: int, seconds: float | None = None) -> dict:
     """Tempo candidates for a mono signal.
 
@@ -98,19 +113,22 @@ def estimate(mono: np.ndarray, rate: int, seconds: float | None = None) -> dict:
             if MIN_BPM <= bpm <= MAX_BPM:
                 weight = 1.0 if beats % 4 == 0 else 0.94 if beats % 2 == 0 else 0.88
                 candidates[beats] = {"bpm": round(bpm, 2), "beats": beats, "score": _score(acf, 60.0 / bpm * fps) * weight * (0.85 + 0.15 * _prior(bpm))}
+    free = _free_peak(acf, fps)
     if not candidates:
         # Longer than two minutes or no whole beat count fits: free peak of the autocorrelation
-        lags = np.arange(int(fps * 60 / MAX_BPM), min(len(acf) - 2, int(fps * 60 / MIN_BPM)))
-        if len(lags) == 0:
+        if free is None:
             return result
-        peak = int(lags[np.argmax(acf[lags] * np.array([_prior(60.0 * fps / lag) for lag in lags]))])
-        bpm = 60.0 * fps / peak
-        result["alternatives"] = [{"bpm": round(bpm, 2), "beats": None, "score": round(float(acf[peak]), 3)}]
-        if acf[peak] >= MIN_SCORE:
-            result.update(bpm=round(bpm, 2), confidence=round(float(min(1.0, acf[peak] * 2)), 2), uncertain=False)
+        result["alternatives"] = [free]
+        if free["score"] >= MIN_SCORE:
+            result.update(bpm=free["bpm"], confidence=round(min(1.0, free["score"] * 2), 2), uncertain=False)
         return result
     ranked = sorted(candidates.values(), key=lambda c: -c["score"])
     best = ranked[0]
+    if free is not None and free["score"] >= MIN_SCORE and best["score"] < FREE_PULSE_RATIO * free["score"]:
+        # The file is not a whole number of beats long (trimmed, cut by hand): the free pulse counts
+        result["alternatives"] = [free] + [{**c, "score": round(c["score"], 3)} for c in ranked[:3]]
+        result.update(bpm=free["bpm"], confidence=round(min(1.0, free["score"] * 2), 2), uncertain=False)
+        return result
     others = [c["score"] for c in ranked[1:6]]
     margin = best["score"] - (max(others) if others else 0.0)
     confidence = float(np.clip(best["score"] * 2.0, 0, 1) * np.clip(0.6 + margin * 4, 0.6, 1.0))
