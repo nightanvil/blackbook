@@ -52,13 +52,18 @@ def sample_index(card_root: Path, include_factory: bool = False) -> list[dict]:
                 "source": f"card:{rel}",
                 "size": path.stat().st_size,
                 "duration": None,
+                "frames": None,
+                "channels": None,
+                "rate": None,
+                "bits": None,
                 "factory": factory,
                 "recording": root == "Projects" and bool(RECORDING.match(path.name)),
                 "uses": uses.get(rel.casefold(), []),
             }
             if not factory:
                 try:
-                    entry["duration"] = round(read_info(path).duration, 3)
+                    info = read_info(path)
+                    entry.update(duration=round(info.duration, 3), frames=info.frames, channels=info.channels, rate=info.sample_rate, bits=info.bits)
                 except (WavError, OSError):
                     pass
             result.append(entry)

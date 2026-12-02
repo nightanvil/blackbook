@@ -1,4 +1,4 @@
-// Samples tab: every WAV on the card, where it is used, play, edit, rename, delete
+// Samples tab: every WAV on the card, where it is used, its info, play, edit, copy, rename, delete
 
 const lib = {
   items: null,
@@ -6,7 +6,13 @@ const lib = {
   loading: false,
   folder: "", // selected folder in the tree, "" for all
   open: new Set(["Projects", "Samples", "UserPatches"]),
+  sel: new Set(), // sources of the selected rows
+  info: null, // source whose info row is open
+  dupes: null, // Map path -> number of files with the same audio, loaded on demand
+  scheme: null, // name scheme from the settings
 };
+
+const $ = (id) => document.getElementById(id);
 
 function fmtDuration(seconds) {
   if (seconds == null) return "";
@@ -15,49 +21,83 @@ function fmtDuration(seconds) {
   return `${m}:${String(Math.round(seconds - m * 60)).padStart(2, "0")} min`;
 }
 
+async function loadScheme(force = false) {
+  if (!lib.scheme || force) lib.scheme = await api("GET", "/api/naming");
+  return lib.scheme;
+}
+
 async function loadSamples(force = false) {
-  const list = document.getElementById("smp-list");
-  const wantFactory = document.getElementById("smp-factory").checked;
+  const list = $("smp-list");
+  const wantFactory = $("smp-factory").checked;
   if (lib.items && !force && lib.factory === wantFactory) { renderSamples(); return; }
   if (lib.loading) return;
   lib.loading = true;
   if (!lib.items) list.replaceChildren(el("p", { class: "muted", style: "padding:12px" }, "Reading the card ..."));
   try {
-    lib.items = await api("GET", "/api/samples" + (wantFactory ? "?factory=true" : ""));
+    [lib.items] = await Promise.all([api("GET", "/api/samples" + (wantFactory ? "?factory=true" : "")), loadScheme()]);
     lib.factory = wantFactory;
+    lib.dupes = null;
+    const present = new Set(lib.items.map((s) => s.source));
+    lib.sel = new Set([...lib.sel].filter((s) => present.has(s)));
+    if ($("smp-dupes").checked) await loadDupes();
   } catch (err) {
     list.replaceChildren(el("p", { class: "err", style: "padding:12px" }, err.message));
     return;
   } finally {
     lib.loading = false;
   }
-  fillProjectFilter();
+  fillFilters();
   renderSamples();
 }
 
-function fillProjectFilter() {
-  const select = document.getElementById("smp-project");
+async function loadDupes() {
+  const groups = await api("GET", "/api/samples/duplicates");
+  lib.dupes = new Map(groups.flatMap((g) => g.map((p) => [p, g.length])));
+}
+
+function fillSelect(select, first, values) {
   const current = select.value;
-  const projects = [...new Set(lib.items.flatMap((s) => s.uses.filter((u) => u.kind === "project").map((u) => u.name)))].sort();
-  select.replaceChildren(el("option", { value: "" }, "Any project or none"),
-    ...projects.map((p) => el("option", { value: p }, p)));
+  select.replaceChildren(el("option", { value: "" }, first), ...values.map((v) => el("option", { value: v }, v)));
   select.value = [...select.options].some((o) => o.value === current) ? current : "";
 }
 
+function fillFilters() {
+  const uses = lib.items.flatMap((s) => s.uses.filter((u) => u.kind === "project").map((u) => u.name));
+  fillSelect($("smp-project"), "Any project or none", [...new Set(uses)].sort());
+  const meta = lib.items.map((s) => s.meta || {});
+  const sorted = (values) => [...new Set(values.filter(Boolean))].sort();
+  fillSelect($("smp-device"), "Any", sorted([...lib.scheme.devices.map((d) => d.code), ...meta.map((m) => m.device)]));
+  fillSelect($("smp-type"), "Any", sorted(meta.map((m) => m.type)));
+  fillSelect($("smp-tag"), "Any", sorted(meta.flatMap((m) => m.tags || [])));
+}
+
+function hasInfo(s) {
+  return s.meta && Object.keys(s.meta).some((k) => k !== "origin");
+}
+
 function sampleMatches(s, ignoreFolder = false) {
-  const q = document.getElementById("smp-search").value.trim().toLowerCase();
-  const where = document.getElementById("smp-project").value;
-  if (document.getElementById("smp-recordings").checked && !s.recording) return false;
-  if (document.getElementById("smp-unused").checked && s.uses.length) return false;
+  const q = $("smp-search").value.trim().toLowerCase();
+  const where = $("smp-project").value;
+  const m = s.meta || {};
+  if ($("smp-recordings").checked && !s.recording) return false;
+  if ($("smp-unused").checked && s.uses.length) return false;
+  if ($("smp-noinfo").checked && hasInfo(s)) return false;
+  if ($("smp-dupes").checked && !(lib.dupes && lib.dupes.has(s.path))) return false;
+  if ($("smp-device").value && m.device !== $("smp-device").value) return false;
+  if ($("smp-type").value && m.type !== $("smp-type").value) return false;
+  if ($("smp-tag").value && !(m.tags || []).includes($("smp-tag").value)) return false;
   if (!ignoreFolder && lib.folder && s.folder !== lib.folder && !s.folder.startsWith(lib.folder + "/")) return false;
   if (where && !s.uses.some((u) => u.kind === "project" && u.name === where)) return false;
-  if (q && !s.path.toLowerCase().includes(q) && !s.uses.some((u) => u.name.toLowerCase().includes(q))) return false;
+  if (q) {
+    const text = [s.path, ...s.uses.map((u) => u.name), m.device, m.type, ...(m.tags || []), m.key, m.comment].filter(Boolean).join(" ").toLowerCase();
+    if (!q.split(/\s+/).every((word) => text.includes(word))) return false;
+  }
   return true;
 }
 
 // Folder tree of all folders that hold samples; the counts follow every filter except the folder itself
 function renderTree() {
-  const tree = document.getElementById("smp-tree");
+  const tree = $("smp-tree");
   const root = { name: "", path: "", count: 0, children: new Map() };
   for (const s of lib.items) {
     if (!sampleMatches(s, true)) continue;
@@ -90,43 +130,163 @@ function renderTree() {
   fill(tree, row(root, 0));
 }
 
+function metaPills(s) {
+  const m = s.meta || {};
+  const pills = [];
+  if (m.type) pills.push(el("span", { class: "meta-pill type", title: "Type" }, m.type));
+  if (m.device) pills.push(el("span", { class: "meta-pill device", title: deviceName(m.device) || "Device" }, m.device));
+  (m.tags || []).forEach((t) => pills.push(el("span", { class: "meta-pill", title: "Tag" }, t)));
+  if (m.bpm) pills.push(el("span", { class: "meta-pill", title: "Tempo" }, `${+m.bpm.toFixed(1)} BPM`));
+  if (m.key) pills.push(el("span", { class: "meta-pill", title: "Key or note" }, m.key));
+  const same = lib.dupes && lib.dupes.get(s.path);
+  if (same) pills.push(el("span", { class: "meta-pill dupe", title: "Files with exactly the same audio, Info lists them" }, `identical ×${same}`));
+  return pills.length ? el("div", { class: "meta-pills" }, pills) : null;
+}
+
+function deviceName(code) {
+  const d = lib.scheme && lib.scheme.devices.find((x) => x.code === code);
+  return d ? d.name : "";
+}
+
 function renderSamples() {
-  const list = document.getElementById("smp-list");
+  const list = $("smp-list");
   if (!lib.items) return;
   renderTree();
-  const sort = document.getElementById("smp-sort").value;
-  const items = lib.items.filter(sampleMatches);
+  const sort = $("smp-sort").value;
+  const items = lib.items.filter((s) => sampleMatches(s));
   const by = {
     name: (a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }),
     folder: (a, b) => a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name, undefined, { numeric: true }),
     duration: (a, b) => (b.duration ?? 0) - (a.duration ?? 0),
   }[sort];
   items.sort(by);
+  const shown = items.slice(0, 1000);
   const unused = items.filter((s) => !s.uses.length && !s.factory).length;
   const usePill = (u) => el("span", { class: "use-pill " + u.kind, title: `${u.kind === "project" ? "Project" : "Patch"}: ${u.xml}` }, u.name);
+  const selectable = shown.filter((s) => !s.factory);
+  const allOn = selectable.length > 0 && selectable.every((s) => lib.sel.has(s.source));
+  const rows = [];
+  for (const s of shown) {
+    rows.push(el("tr", { class: lib.sel.has(s.source) ? "picked" : "" },
+      el("td", {}, s.factory ? null : el("input", {
+        type: "checkbox", checked: lib.sel.has(s.source), title: "Select for Auto trim and Auto gain",
+        onchange: (ev) => { if (ev.target.checked) lib.sel.add(s.source); else lib.sel.delete(s.source); renderSamples(); },
+      })),
+      el("td", {}, el("button", { class: "small playbtn", "data-src": s.source, onclick: () => play(s.source) })),
+      el("td", { class: "smp-name" },
+        el("div", {}, s.recording ? el("span", { class: "rec-dot", title: "Recording" }) : null, s.name),
+        el("div", { class: "muted smp-folder" }, s.folder),
+        metaPills(s)),
+      el("td", { class: "muted smp-dur" }, fmtDuration(s.duration)),
+      el("td", { class: "smp-uses" }, s.uses.length ? s.uses.map(usePill) : el("span", { class: "use-pill unused" }, "unused")),
+      el("td", { class: "sample-actions" },
+        el("button", { class: "small" + (lib.info === s.source ? " on" : ""), title: "Format, info, tempo and files with the same audio", onclick: () => { lib.info = lib.info === s.source ? null : s.source; renderSamples(); } }, "Info"),
+        el("button", { class: "small", title: s.factory ? "Edit and save as a new file; factory samples stay unchanged" : "Edit the sample", onclick: () => openAudioEditor(s.source, { card: true, onWritten: () => loadSamples(true) }) }, "Edit wave"),
+        el("button", { class: "small", title: "Copy into your sample library under a name from the name scheme; patches and projects keep the original", onclick: () => namingDialog(s, "copy") }, "Copy to ..."),
+        s.factory ? null : el("button", { class: "small", title: "Rename the file and every reference to it", onclick: () => namingDialog(s, "rename") }, "Rename"),
+        s.factory ? null : el("button", {
+          class: "small", disabled: s.uses.length > 0,
+          title: s.uses.length ? "Used by a patch or project, it cannot be deleted" : "Delete the file from the card",
+          onclick: () => deleteSample(s),
+        }, "Delete"))));
+    if (lib.info === s.source) rows.push(el("tr", { class: "smp-info-row" }, el("td", { colspan: 6 }, infoPanel(s))));
+  }
   fill(list,
     el("div", { class: "smp-head" },
       lib.folder ? el("b", {}, lib.folder + "  ") : null,
       el("span", {}, `${items.length} sample${items.length === 1 ? "" : "s"}`),
       unused ? el("span", { class: "muted" }, ` · ${unused} not used by any patch or project`) : null),
-    el("table", { class: "samples-table smp-table" }, el("tbody", {}, items.slice(0, 1000).map((s) =>
-      el("tr", {},
-        el("td", {}, el("button", { class: "small playbtn", "data-src": s.source, onclick: () => play(s.source) })),
-        el("td", { class: "smp-name" },
-          el("div", {}, s.recording ? el("span", { class: "rec-dot", title: "Recording" }) : null, s.name),
-          el("div", { class: "muted smp-folder" }, s.folder)),
-        el("td", { class: "muted smp-dur" }, fmtDuration(s.duration)),
-        el("td", { class: "smp-uses" }, s.uses.length ? s.uses.map(usePill) : el("span", { class: "use-pill unused" }, "unused")),
-        el("td", { class: "sample-actions" },
-          el("button", { class: "small", title: s.factory ? "Edit and save as a new file; factory samples stay unchanged" : "Edit the sample", onclick: () => openAudioEditor(s.source, { card: true, onWritten: () => loadSamples(true) }) }, "Edit wave"),
-          s.factory ? null : el("button", { class: "small", title: "Rename the file and every reference to it", onclick: async () => { if (await renameSample(s.source)) loadSamples(true); } }, "Rename"),
-          s.factory ? null : el("button", {
-            class: "small", disabled: s.uses.length > 0,
-            title: s.uses.length ? "Used by a patch or project, it cannot be deleted" : "Delete the file from the card",
-            onclick: () => deleteSample(s),
-          }, "Delete")))))),
+    batchBar(selectable, allOn),
+    el("table", { class: "samples-table smp-table" }, el("tbody", {}, rows)),
     items.length > 1000 ? el("p", { class: "muted", style: "padding:8px" }, `Showing the first 1000 of ${items.length}. Narrow the search.`) : null);
   markPlaying();
+}
+
+// Selection and Auto trim / Auto gain for the selected samples
+function batchBar(selectable, allOn) {
+  const count = lib.sel.size;
+  const threshold = el("input", { type: "number", value: -60, step: 1, min: -96, max: -20, title: "Level in dBFS below which the start and the end count as silence" });
+  const target = el("input", { type: "number", value: -0.3, step: 0.1, max: 0, title: "Peak level in dBFS for Auto gain" });
+  const go = (trim, gain) => (ev) => busyWhile(ev.currentTarget, () => runBatch(trim, gain, Number(threshold.value), Number(target.value)));
+  return el("div", { class: "smp-batch" },
+    el("label", { class: "check", title: "Select or clear every sample shown (factory samples are never changed)" },
+      el("input", { type: "checkbox", checked: allOn, disabled: !selectable.length, onchange: (ev) => {
+        selectable.forEach((s) => (ev.target.checked ? lib.sel.add(s.source) : lib.sel.delete(s.source)));
+        renderSamples();
+      } }), "All shown"),
+    el("span", { class: count ? "" : "muted" }, `${count} selected`),
+    count ? el("button", { class: "small", onclick: () => { lib.sel.clear(); renderSamples(); } }, "Clear") : null,
+    el("span", { class: "grow" }),
+    el("span", { class: "muted" }, "Trim below"), threshold, el("span", { class: "muted" }, "dB"),
+    el("span", { class: "muted" }, "Gain to"), target, el("span", { class: "muted" }, "dBFS"),
+    el("button", { class: "small", disabled: !count, onclick: go(true, false), title: "Cut the silence at the start and the end of every selected sample" }, "Auto trim"),
+    el("button", { class: "small", disabled: !count, onclick: go(false, true), title: "Bring the loudest peak of every selected sample to the level, as loud as it gets without clipping" }, "Auto gain"),
+    el("button", { class: "small", disabled: !count, onclick: go(true, true) }, "Trim + gain"));
+}
+
+async function runBatch(trim, gain, threshold, target) {
+  const chosen = lib.items.filter((s) => lib.sel.has(s.source) && !s.factory);
+  if (!chosen.length) return;
+  const used = chosen.filter((s) => s.uses.length);
+  const what = trim && gain ? "Auto trim and Auto gain" : trim ? "Auto trim" : "Auto gain";
+  const lines = [
+    `${what} on ${chosen.length} sample${chosen.length > 1 ? "s" : ""}. Each file is written over its original.`,
+    trim ? `Silence below ${threshold} dB at the start and the end is cut; the attack stays whole, a cut end gets a 5 ms fade.` : null,
+    gain ? `The loudest peak goes to ${target} dBFS.` : null,
+    "",
+    used.length
+      ? `${used.length} of them are used by patches or projects; start, length, loop and slice positions there are adjusted.`
+      : "No patch or project uses them.",
+    "",
+    "A snapshot of the card is taken before and after, if the backup is set up, and every original is copied to the local backup folder.",
+  ].filter((l) => l != null);
+  if (!(await confirmDialog(`${what}?`, lines.join("\n"), "Run"))) return;
+  let result;
+  try {
+    result = await api("POST", "/api/samples/batch", { sources: chosen.map((s) => s.source), trim, gain, threshold, target });
+  } catch (err) { toast(err.message, true); return; }
+  stop();
+  const report = [`Changed: ${result.done.length}`];
+  result.done.forEach((d) => report.push(`  ${d.path}: ${d.notes.join(", ")}${d.adjusted.length ? `; adjusted ${d.adjusted.join(", ")}` : ""}`));
+  if (result.skipped.length) {
+    report.push("", `Unchanged: ${result.skipped.length}`);
+    result.skipped.forEach((d) => report.push(`  ${d.path}: ${d.reason}`));
+  }
+  await showMessage(`${what} done`, report.join("\n"));
+  loadSamples(true);
+}
+
+function infoPanel(s) {
+  const box = el("div", { class: "smp-info" }, el("span", { class: "muted" }, "Reading ..."));
+  api("GET", "/api/sample/info?src=" + encodeURIComponent(s.source)).then((info) => {
+    if (lib.info !== s.source) return;
+    const m = info.meta || {};
+    const row = (label, value) => (value == null || value === "" ? null : el("tr", {}, el("td", { class: "muted" }, label), el("td", {}, value)));
+    const tempo = el("span", { class: "muted" }, "analyzing ...");
+    fill(box,
+      el("table", { class: "smp-info-table" }, el("tbody", {},
+        row("Format", info.format),
+        row("Length", `${fmtDuration(info.duration)} · ${info.frames} frames · ${fmtBytes(info.size)}`),
+        row("Device", m.device ? `${m.device}${deviceName(m.device) ? " · " + deviceName(m.device) : ""}` : ""),
+        row("Type", m.type),
+        row("Tags", (m.tags || []).join(", ")),
+        row("Tempo", m.bpm ? `${m.bpm} BPM` : ""),
+        row("Key, note", m.key),
+        row("Comment", m.comment),
+        row("Copied from", m.origin),
+        row("Analysis", tempo),
+        row("Audio hash", el("code", { title: info.hash }, info.hash.slice(0, 12))),
+        row("Same audio", info.identical.length
+          ? el("div", {}, info.identical.map((p) => el("div", {}, el("a", { href: "#", onclick: (ev) => { ev.preventDefault(); $("smp-search").value = p.split("/").pop(); lib.folder = ""; renderSamples(); } }, p))))
+          : el("span", { class: "muted" }, "no other file")))),
+      el("div", { class: "smp-info-actions" },
+        el("button", { class: "small primary", onclick: () => namingDialog(s, "info") }, "Edit info"),
+        el("button", { class: "small", onclick: () => namingDialog(s, "copy") }, "Copy to ...")));
+    api("GET", "/api/bpm?src=" + encodeURIComponent(s.source)).then((r) => {
+      tempo.textContent = r.uncertain || !r.bpm ? "no clear pulse" : `${r.bpm.toFixed(1)} BPM${r.beats ? `, ${r.beats} beats` : ""}`;
+    }).catch(() => { tempo.textContent = "not readable"; });
+  }).catch((err) => fill(box, el("span", { class: "err" }, err.message)));
+  return box;
 }
 
 async function deleteSample(s) {
@@ -140,10 +300,241 @@ async function deleteSample(s) {
   } catch (err) { toast(err.message, true); }
 }
 
-["smp-search", "smp-project", "smp-sort", "smp-recordings", "smp-unused"].forEach((id) =>
-  document.getElementById(id).addEventListener("input", renderSamples));
-document.getElementById("smp-factory").addEventListener("change", () => loadSamples(true));
-document.getElementById("smp-reload").addEventListener("click", () => loadSamples(true));
+// ---- Name scheme: TYPE_DEVICE[_TAG][_TEMPOBPM][_KEY]_NNN.wav ----
+
+const NAME_LIMIT = 31;
+const KEY_PATTERN = /^[A-G](#|b)?(m|-?\d)?$/;
+
+function schemeName(f) {
+  const parts = [f.type, f.device];
+  if (f.tags.length) parts.push(f.tags[0]);
+  if (f.useBpm && f.bpm) parts.push(`${Math.round(f.bpm)}BPM`);
+  if (f.key) parts.push(f.key);
+  return parts.filter(Boolean).join("_");
+}
+
+function nextNumber(folder, prefix, exceptSource) {
+  const pattern = new RegExp("^" + prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "_(\\d{3,})\\.wav$", "i");
+  let high = 0;
+  for (const s of lib.items || []) {
+    if (s.folder.toLowerCase() !== folder.toLowerCase() || s.source === exceptSource) continue;
+    const m = pattern.exec(s.name);
+    if (m) high = Math.max(high, Number(m[1]));
+  }
+  return high + 1;
+}
+
+function smpDialog(build) {
+  const dialog = $("smp-dialog");
+  return new Promise((resolve) => {
+    const done = (value) => { dialog.onclose = null; dialog.close(); resolve(value); };
+    build(done);
+    dialog.onclose = () => { if (!dialog.open) resolve(null); };
+    if (!dialog.open) dialog.showModal();
+  });
+}
+
+// One dialog for Copy to, Rename and Edit info: chips for device, type and tags, tempo and key
+async function namingDialog(s, mode) {
+  const scheme = await loadScheme();
+  const m = s.meta || {};
+  const f = {
+    device: m.device || "", type: m.type || "", tags: [...(m.tags || [])], key: m.key || "",
+    bpm: m.bpm || null, useBpm: !!m.bpm, comment: m.comment || "", folder: null, folderEdited: false,
+  };
+  let analysis = null;
+  let identical = null; // files with the same audio, shown before a copy
+  let addingDevice = false;
+  const titles = { copy: "Copy to library", rename: "Rename sample", info: "Sample info" };
+  const action = { copy: "Copy", rename: "Rename", info: "Save info" }[mode];
+  const body = $("smp-dialog-body");
+  const actions = $("smp-dialog-actions");
+
+  const folderOf = () => (mode === "rename" ? s.folder : f.folderEdited && f.folder ? f.folder : (f.device ? scheme.folder.replace("{device}", f.device) : "Samples"));
+  const fullName = () => {
+    const prefix = schemeName(f);
+    const folder = folderOf();
+    return `${prefix}_${String(nextNumber(folder, prefix, mode === "rename" ? s.source : null)).padStart(3, "0")}.wav`;
+  };
+  const fields = () => ({ device: f.device, type: f.type, tags: f.tags, key: f.key, bpm: f.useBpm || mode === "info" ? f.bpm : (m.bpm || null), comment: f.comment });
+
+  const chip = (label, on, title, onclick) => el("button", { type: "button", class: "chip" + (on ? " on" : ""), title, onclick }, label);
+  const section = (label, ...content) => el("div", { class: "nd-section" }, el("div", { class: "label" }, label), ...content);
+
+  const render = (done) => {
+    const keyBad = f.key && !KEY_PATTERN.test(f.key);
+    const ready = mode === "info" || (f.device && f.type && !keyBad);
+    const name = ready && mode !== "info" ? fullName() : "";
+    const tooLong = name.length > NAME_LIMIT;
+    const groups = [...new Set(scheme.types.map((t) => t.group))];
+    const deviceForm = addingDevice ? (() => {
+      const code = el("input", { type: "text", placeholder: "Code, e.g. MIBR", maxlength: 8, class: "nd-code" });
+      const label = el("input", { type: "text", placeholder: "Name, e.g. MiniBrute 2S" });
+      const save = async () => {
+        const c = code.value.trim().toUpperCase();
+        if (!c) return;
+        try {
+          lib.scheme = await api("PUT", "/api/naming", { ...scheme, devices: [...scheme.devices, { code: c, name: label.value.trim() }] });
+          Object.assign(scheme, lib.scheme);
+          f.device = c;
+          addingDevice = false;
+          fillFilters();
+          render(done);
+        } catch (err) { toast(err.message, true); }
+      };
+      code.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); save(); } });
+      label.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); save(); } });
+      setTimeout(() => code.focus(), 0);
+      return el("div", { class: "nd-inline" }, code, label, el("button", { type: "button", class: "small primary", onclick: save }, "Add device"),
+        el("button", { type: "button", class: "small", onclick: () => { addingDevice = false; render(done); } }, "Cancel"));
+    })() : null;
+
+    fill(body,
+      el("h2", {}, titles[mode]),
+      el("div", { class: "muted path" }, s.path),
+      section("Device",
+        el("div", { class: "chips" },
+          scheme.devices.map((d) => chip(d.code, f.device === d.code, d.name, () => { f.device = f.device === d.code ? "" : d.code; render(done); })),
+          chip("+ New device", false, "Add a device with name and code to the name scheme", () => { addingDevice = true; render(done); })),
+        deviceForm),
+      section("Type",
+        groups.map((g) => el("div", { class: "chips nd-group" }, el("span", { class: "muted nd-group-name" }, g),
+          scheme.types.filter((t) => t.group === g).map((t) => chip(t.code, f.type === t.code, t.name, () => { f.type = f.type === t.code ? "" : t.code; render(done); }))))),
+      section("Tags",
+        el("div", { class: "chips" }, scheme.tags.map((t) => chip(t, f.tags.includes(t), f.tags[0] === t ? "In the name" : "Click to add", () => {
+          f.tags = f.tags.includes(t) ? f.tags.filter((x) => x !== t) : [...f.tags, t];
+          render(done);
+        }))),
+        el("div", { class: "muted hint-small" }, "The first tag goes into the name, all of them are kept as info.")),
+      section("Tempo and key",
+        el("div", { class: "nd-inline" },
+          el("input", { type: "number", min: 20, max: 400, step: 0.1, value: f.bpm ?? "", placeholder: "BPM", class: "nd-bpm",
+            oninput: (ev) => { f.bpm = ev.target.value ? Number(ev.target.value) : null; f.useBpm = !!f.bpm; refresh(); } }),
+          mode === "info" ? null : el("label", { class: "check", title: "Write the tempo into the name, as 124BPM" },
+            el("input", { type: "checkbox", checked: f.useBpm, onchange: (ev) => { f.useBpm = ev.target.checked; refresh(); } }), "in name"),
+          analysis === null ? el("span", { class: "muted" }, "analyzing ...")
+            : analysis.uncertain || !analysis.bpm ? el("span", { class: "muted" }, "no clear pulse")
+              : el("span", { class: "chips" }, [{ bpm: analysis.bpm }, ...analysis.alternatives.filter((a) => a.bpm !== analysis.bpm)].slice(0, 3)
+                .map((c) => chip(`${c.bpm.toFixed(1)}`, f.bpm && Math.abs(f.bpm - c.bpm) < 0.05, "From the tempo analysis", () => { f.bpm = c.bpm; f.useBpm = true; render(done); }))),
+          el("input", { type: "text", value: f.key, placeholder: "Key or note: Am, C2", class: "nd-key" + (keyBad ? " bad" : ""), maxlength: 4,
+            oninput: (ev) => { f.key = ev.target.value.trim(); refresh(); } }))),
+      section("Comment", el("input", { type: "text", value: f.comment, class: "nd-comment", placeholder: "Only in blackbook, not in the name", oninput: (ev) => { f.comment = ev.target.value; } })),
+      mode === "copy" ? section("Folder", el("input", { type: "text", value: folderOf(), class: "nd-folder", oninput: (ev) => { f.folder = ev.target.value.trim().replace(/\/+$/, ""); f.folderEdited = true; refresh(); } })) : null,
+      mode === "info" ? null : el("div", { class: "nd-preview" + (tooLong ? " warn" : "") },
+        ready ? [el("span", { class: "muted" }, folderOf() + "/"), el("b", {}, name), el("span", { class: "nd-count" }, ` ${name.length} / ${NAME_LIMIT}`)]
+          : el("span", { class: "muted" }, keyBad ? "Key or note looks wrong: a letter A to G, optional # or b, then m or an octave (Am, F#m, C2)." : "Choose a device and a type."),
+        tooLong ? el("div", { class: "hint-small" }, "Longer than the device shows; it is cut on the screen.") : null),
+      identical && identical.length ? el("div", { class: "nd-dupes" },
+        el("b", {}, "The same audio is already on the card:"), identical.map((p) => el("div", {}, p)),
+        el("div", { class: "hint-small" }, "Copy anyway, or cancel and give the existing file its info.")) : null);
+
+    fill(actions,
+      el("button", { onclick: () => done(null) }, "Cancel"),
+      el("button", { class: "primary", disabled: !ready, onclick: (ev) => busyWhile(ev.currentTarget, () => submit(done)) },
+        identical && identical.length ? "Copy anyway" : action));
+  };
+  let current = null;
+  const refresh = () => {
+    // Re-render keeps the focus in the field being typed in
+    const active = document.activeElement;
+    const cls = active && active.className && active.closest && active.closest("#smp-dialog") ? active.className.split(" ")[0] : null;
+    const pos = active && "selectionStart" in active ? active.selectionStart : null;
+    render(current);
+    if (cls) {
+      const again = body.querySelector("." + cls);
+      if (again) { again.focus(); if (pos != null && again.setSelectionRange && again.type === "text") again.setSelectionRange(pos, pos); }
+    }
+  };
+
+  const submit = async (done) => {
+    if (mode === "info") {
+      try { await api("PUT", "/api/sample/meta", { source: s.source, fields: fields() }); } catch (err) { toast(err.message, true); return; }
+      done(true);
+      toast("Info saved");
+      loadSamples(true);
+      return;
+    }
+    const name = fullName();
+    if (mode === "rename") {
+      done(true);
+      const result = await renameSample(s.source, name);
+      if (!result) return;
+      try { await api("PUT", "/api/sample/meta", { source: result.source, fields: fields() }); } catch (err) { toast(err.message, true); }
+      loadSamples(true);
+      return;
+    }
+    const request = { source: s.source, folder: folderOf(), name, fields: fields() };
+    if (identical === null) {
+      let plan;
+      try { plan = await api("POST", "/api/sample/copy", request); } catch (err) { toast(err.message, true); return; }
+      identical = plan.identical.filter((p) => p !== s.path);
+      if (identical.length) { render(done); return; }
+    }
+    try {
+      const result = await api("POST", "/api/sample/copy", { ...request, apply: true });
+      done(true);
+      toast(`Copied to ${result.new_path}`);
+      lib.folder = folderOf();
+      loadSamples(true);
+    } catch (err) { toast(err.message, true); }
+  };
+
+  api("GET", "/api/bpm?src=" + encodeURIComponent(s.source)).then((r) => { analysis = r; refresh(); }).catch(() => { analysis = { uncertain: true }; refresh(); });
+  return smpDialog((done) => { current = done; render(done); });
+}
+
+// Devices, types, tags and folder of the name scheme, stored in the settings of this installation
+async function schemeDialog() {
+  const scheme = structuredClone(await loadScheme(true));
+  const body = $("smp-dialog-body");
+  const actions = $("smp-dialog-actions");
+  const input = (value, attrs, set) => el("input", { type: "text", value, ...attrs, oninput: (ev) => set(ev.target.value) });
+  const render = (done) => {
+    fill(body,
+      el("h2", {}, "Name scheme"),
+      el("p", { class: "muted" }, "Sample names are built as TYPE_DEVICE_TAG_TEMPO_KEY_NNN.wav, for example BD_LXR_DIRT_001.wav or LOOP_LABY_124BPM_Am_002.wav. The device shows about 31 characters. Codes are 1 to 8 letters or digits."),
+      el("div", { class: "label" }, "Devices"),
+      el("table", { class: "nd-table" }, el("tbody", {}, scheme.devices.map((d, i) => el("tr", {},
+        el("td", {}, input(d.code, { class: "nd-code", maxlength: 8 }, (v) => { d.code = v.toUpperCase(); })),
+        el("td", {}, input(d.name, { placeholder: "Name" }, (v) => { d.name = v; })),
+        el("td", {}, el("button", { class: "small", title: "Remove", onclick: () => { scheme.devices.splice(i, 1); render(done); } }, "✕")))))),
+      el("button", { class: "small", onclick: () => { scheme.devices.push({ code: "", name: "" }); render(done); } }, "+ Device"),
+      el("div", { class: "label" }, "Types"),
+      el("table", { class: "nd-table" }, el("tbody", {}, scheme.types.map((t, i) => el("tr", {},
+        el("td", {}, input(t.code, { class: "nd-code", maxlength: 8 }, (v) => { t.code = v.toUpperCase(); })),
+        el("td", {}, input(t.name, { placeholder: "Name" }, (v) => { t.name = v; })),
+        el("td", {}, input(t.group, { placeholder: "Group", class: "nd-groupin" }, (v) => { t.group = v; })),
+        el("td", {}, el("button", { class: "small", title: "Remove", onclick: () => { scheme.types.splice(i, 1); render(done); } }, "✕")))))),
+      el("button", { class: "small", onclick: () => { scheme.types.push({ code: "", name: "", group: "Other" }); render(done); } }, "+ Type"),
+      el("div", { class: "label" }, "Tags, separated by commas"),
+      input(scheme.tags.join(", "), { class: "nd-comment" }, (v) => { scheme.tags = v.split(",").map((x) => x.trim().toUpperCase()).filter(Boolean); }),
+      el("div", { class: "label" }, "Folder for copies, {device} is the device code"),
+      input(scheme.folder, { class: "nd-comment" }, (v) => { scheme.folder = v; }));
+    fill(actions,
+      el("button", { onclick: () => done(null) }, "Cancel"),
+      el("button", { class: "primary", onclick: async () => {
+        try {
+          lib.scheme = await api("PUT", "/api/naming", scheme);
+          done(true);
+          toast("Name scheme saved");
+          if (lib.items) { fillFilters(); renderSamples(); }
+        } catch (err) { toast(err.message, true); }
+      } }, "Save"));
+  };
+  return smpDialog(render);
+}
+
+["smp-search", "smp-project", "smp-sort", "smp-recordings", "smp-unused", "smp-noinfo", "smp-device", "smp-type", "smp-tag"].forEach((id) =>
+  $(id).addEventListener("input", renderSamples));
+$("smp-dupes").addEventListener("change", async () => {
+  if ($("smp-dupes").checked && !lib.dupes) {
+    try { await loadDupes(); } catch (err) { toast(err.message, true); }
+  }
+  renderSamples();
+});
+$("smp-factory").addEventListener("change", () => loadSamples(true));
+$("smp-reload").addEventListener("click", () => loadSamples(true));
+$("smp-scheme").addEventListener("click", () => schemeDialog());
 document.querySelectorAll("nav button").forEach((button) => button.addEventListener("click", () => {
   if (button.dataset.view === "samples") loadSamples(!lib.items);
 }));

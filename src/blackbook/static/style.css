@@ -894,3 +894,37 @@ body.cc-on .cc-badge { display: block; }
 body.cc-on .cc-badge.none { color: var(--muted, #888); opacity: .5; }
 label > .cc-badge { margin-top: 2px; }
 .iconbtn[aria-pressed="true"] { color: var(--accent); }
+
+/* Samples tab: info, selection, name scheme */
+.smp-tools { display: flex; gap: 6px; flex-wrap: wrap; }
+.meta-pills { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.meta-pill { font-size: 10px; padding: 1px 6px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); letter-spacing: .02em; }
+.meta-pill.type { color: var(--text); border-color: var(--accent); }
+.meta-pill.device { color: var(--text); background: var(--panel-2); }
+.meta-pill.dupe { color: var(--warn, var(--err)); border-color: currentColor; }
+.samples-table tr.picked td { background: color-mix(in srgb, var(--accent) 8%, transparent); }
+.smp-batch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 8px; font-size: 12px; }
+.smp-batch .grow { flex: 1; }
+.smp-batch input[type=number] { width: 58px; }
+.smp-info-row td { background: var(--panel-2); }
+.smp-info { padding: 6px 4px; }
+.smp-info-table td { padding: 2px 10px 2px 0; vertical-align: top; font-size: 12px; }
+.smp-info-table td:first-child { width: 110px; }
+.smp-info-actions { display: flex; gap: 6px; margin-top: 8px; }
+#smp-dialog { width: min(720px, 94vw); }
+.nd-section { margin-top: 12px; }
+.nd-section .label { margin-bottom: 4px; }
+.nd-group { align-items: center; margin-bottom: 4px; }
+.nd-group-name { width: 52px; font-size: 11px; }
+.nd-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 6px; }
+.nd-bpm { width: 80px; }
+.nd-key { width: 130px; }
+.nd-key.bad { border-color: var(--err); }
+.nd-code { width: 90px; text-transform: uppercase; }
+.nd-comment, .nd-folder { width: 100%; }
+.nd-preview { margin-top: 14px; padding: 8px 10px; border-radius: var(--radius); background: var(--panel-2); font-family: ui-monospace, monospace; font-size: 13px; }
+.nd-preview.warn .nd-count { color: var(--err); }
+.nd-count { color: var(--muted); }
+.nd-dupes { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--err); border-radius: var(--radius); font-size: 12px; }
+.nd-table td { padding: 2px 4px 2px 0; }
+.nd-groupin { width: 90px; }

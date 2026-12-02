@@ -1470,9 +1470,9 @@ async function offerRelink(oldSource, newSource) {
 }
 
 // Asks for the new name, shows every patch and project that changes, then renames. Returns the result or null.
-async function renameSample(source) {
+async function renameSample(source, given = null) {
   const current = source.split("/").pop();
-  const name = await askName("Rename sample", "New file name on the card. Every patch and project that uses the file is updated.", current);
+  const name = given || await askName("Rename sample", "New file name on the card. Every patch and project that uses the file is updated.", current);
   if (!name) return null;
   let plan;
   try {

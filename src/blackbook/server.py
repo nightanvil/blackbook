@@ -30,10 +30,12 @@ from . import (
     audioedit,
     bpm,
     builder,
+    naming,
     padparams,
     patchedit,
     projectseq,
     samplelib,
+    samplemeta,
     sampleupdate,
     settings,
     stretch,
@@ -78,6 +80,9 @@ CARD_WRITES = {
     "/api/sample/rename": "renaming a sample",
     "/api/sample/delete": "deleting a sample",
     "/api/sample/relink": "replacing a sample",
+    "/api/sample/meta": "saving sample info",
+    "/api/sample/copy": "copying a sample",
+    "/api/samples/batch": "editing samples",
     "/api/patch/tags": "saving tags",
     "/api/patch/delete": "deleting a patch",
     "/api/project/delete": "deleting a project",
@@ -226,6 +231,27 @@ class DeleteProjectIn(BaseModel):
     # Also delete "<name> - autosave"
     autosave: bool = True
     apply: bool = False
+
+
+class SampleMetaIn(BaseModel):
+    source: str
+    fields: dict
+
+
+class SampleCopyIn(BaseModel):
+    source: str
+    folder: str
+    name: str
+    fields: dict = Field(default_factory=dict)
+    apply: bool = False
+
+
+class SampleBatchIn(BaseModel):
+    sources: list[str]
+    trim: bool = False
+    gain: bool = False
+    threshold: float = audioedit.TRIM_THRESHOLD_DB
+    target: float = audioedit.AUTO_GAIN_DB
 
 
 class RenameIn(BaseModel):
@@ -1006,36 +1032,42 @@ def create_app(
             raise HTTPException(403, block)
         what = f"overwriting {rel}"
         snapshots.before_write(what)
-        frames = len(session.data)
-        adjusted: list[str] = []
         try:
-            updates: list[tuple[Path, bytes]] = []
-            for ref in find_references(card.root, rel):
-                xml_path = card.root / ref.xml
-                if any(p == xml_path for p, _ in updates):
-                    continue
-                raw = xml_path.read_bytes()
-                bom = raw.startswith(b"\xef\xbb\xbf")
-                text = raw.decode("utf-8-sig")
-                new_text, _changes = sampleupdate.adjust_text(text, ref.xml, rel, frames, session.map_position)
-                if new_text != text:
-                    updates.append((xml_path, (b"\xef\xbb\xbf" if bom else b"") + new_text.encode("utf-8")))
-            backup.save(path)
-            audioedit.rewrite_wav(path, session)
-            for xml_path, data in updates:
-                backup.save(xml_path)
-                tmp = xml_path.with_name(xml_path.name + ".blackbook-tmp")
-                tmp.write_bytes(data)
-                tmp.replace(xml_path)
-                adjusted.append(card.relative(xml_path))
-            cache = path.with_name(path.name + ".pk")
-            if cache.is_file():
-                cache.unlink()
+            adjusted = overwrite_original(path, rel, session)
         except (audioedit.EditError, OSError, UnicodeDecodeError) as exc:
             raise HTTPException(400, str(exc)) from exc
         snapshots.after_write(what)
         editor.close(session_id)
         return {"source": session.source, "path": rel, "name": path.name, "adjusted": adjusted}
+
+    def overwrite_original(path: Path, rel: str, session: audioedit.Session) -> list[str]:
+        """Write the session over its file and adjust positions in every patch and project using it."""
+        frames = len(session.data)
+        adjusted: list[str] = []
+        updates: list[tuple[Path, bytes]] = []
+        for ref in find_references(card.root, rel):
+            xml_path = card.root / ref.xml
+            if any(p == xml_path for p, _ in updates):
+                continue
+            raw = xml_path.read_bytes()
+            bom = raw.startswith(b"\xef\xbb\xbf")
+            text = raw.decode("utf-8-sig")
+            new_text, _changes = sampleupdate.adjust_text(text, ref.xml, rel, frames, session.map_position)
+            if new_text != text:
+                updates.append((xml_path, (b"\xef\xbb\xbf" if bom else b"") + new_text.encode("utf-8")))
+        backup.save(path)
+        audioedit.rewrite_wav(path, session)
+        for xml_path, data in updates:
+            backup.save(xml_path)
+            tmp = xml_path.with_name(xml_path.name + ".blackbook-tmp")
+            tmp.write_bytes(data)
+            tmp.replace(xml_path)
+            adjusted.append(card.relative(xml_path))
+        cache = path.with_name(path.name + ".pk")
+        if cache.is_file():
+            cache.unlink()
+        samplemeta.SampleMeta(card.root).refresh_hash(rel)
+        return adjusted
 
     @app.post("/api/sample/rename")
     def sample_rename(body: RenameIn) -> dict:
@@ -1103,6 +1135,7 @@ def create_app(
                 tmp.replace(xml_path)
             if cache.is_file():
                 cache.unlink()
+            samplemeta.SampleMeta(card.root).move(rel, card.relative(target))
         except OSError as exc:
             raise HTTPException(400, f"renaming failed: {exc}") from exc
         snapshots.after_write(what)
@@ -1118,7 +1151,159 @@ def create_app(
         """Every WAV on the card with the patches and projects that use it."""
         if not active_present():
             raise HTTPException(409, "card not connected")
-        return samplelib.sample_index(card.root, factory)
+        return samplemeta.SampleMeta(card.root).attach(samplelib.sample_index(card.root, factory))
+
+    @app.get("/api/samples/duplicates")
+    def samples_duplicates() -> list[list[str]]:
+        """Groups of user samples with identical audio, whatever their names."""
+        if not active_present():
+            raise HTTPException(409, "card not connected")
+        return samplemeta.duplicate_groups(card.root, samplelib.sample_index(card.root))
+
+    def card_wav(source: str) -> tuple[Path, str]:
+        if source.partition(":")[0] != "card":
+            raise HTTPException(400, "only samples on the card")
+        if not active_present():
+            raise HTTPException(409, "card not connected")
+        path = sources.resolve(source)
+        if not path.is_file() or path.suffix.lower() != ".wav":
+            raise HTTPException(404, "WAV file not found")
+        return path, card.relative(path)
+
+    @app.get("/api/sample/info")
+    def sample_info(src: str) -> dict:
+        """Format, metadata and identical files of one sample on the card."""
+        path, rel = card_wav(src)
+        try:
+            info = read_info(path)
+        except (WavError, OSError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        items = samplelib.sample_index(card.root, include_factory=True)
+        return {
+            "path": rel,
+            "format": info.describe(),
+            "frames": info.frames,
+            "duration": round(info.duration, 3),
+            "size": path.stat().st_size,
+            "hash": samplemeta.audio_hash(path),
+            "meta": {k: v for k, v in samplemeta.SampleMeta(card.root).get(rel).items() if k in samplemeta.FIELDS},
+            "identical": samplemeta.identical_to(card.root, path, items),
+        }
+
+    @app.put("/api/sample/meta")
+    def sample_meta(body: SampleMetaIn) -> dict:
+        """Store device, type, tags, tempo, key and comment of a sample in the metadata file of the card."""
+        _path, rel = card_wav(body.source)
+        meta = samplemeta.SampleMeta(card.root)
+        if meta.path.is_file():
+            backup.save(meta.path)
+        try:
+            entry = meta.update(rel, body.fields)
+        except (OSError, ValueError) as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return {k: v for k, v in entry.items() if k in samplemeta.FIELDS}
+
+    @app.get("/api/naming")
+    def naming_get() -> dict:
+        return naming.load()
+
+    @app.put("/api/naming")
+    def naming_put(body: dict) -> dict:
+        try:
+            return naming.save(body)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+    @app.post("/api/sample/copy")
+    def sample_copy(body: SampleCopyIn) -> dict:
+        """Copy a WAV into a folder of the card under a new name, with its metadata. Patches and
+        projects keep using the original. Without apply only checks the target and finds identical audio."""
+        path, rel = card_wav(body.source)
+        folder = body.folder.strip().strip("/")
+        if folder.split("/")[0] != "Samples" or ".." in folder.split("/"):
+            raise HTTPException(400, "the target folder must lie under Samples/")
+        name = body.name.strip()
+        if not name.lower().endswith(".wav"):
+            name += ".wav"
+        errors, warnings = validate_name(name, naming.DISPLAY_LENGTH)
+        if name.casefold() == "preview.wav":
+            errors.append("preview.wav is reserved for the patch preview")
+        target_dir = card.root / folder
+        target = target_dir / name
+        if target_dir.is_dir() and any(p.name.casefold() == name.casefold() for p in target_dir.iterdir()):
+            errors.append(f"{name} already exists in {folder}")
+        if errors:
+            raise HTTPException(400, "; ".join(errors))
+        items = samplelib.sample_index(card.root)
+        summary = {
+            "path": rel,
+            "new_path": f"{folder}/{name}",
+            "warnings": warnings,
+            "identical": samplemeta.identical_to(card.root, path, items),
+        }
+        if not body.apply:
+            return summary
+        what = f"copying {rel} to {folder}/{name}"
+        snapshots.before_write(what)
+        meta = samplemeta.SampleMeta(card.root)
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+            tmp = target.with_name(target.name + ".blackbook-tmp")
+            shutil.copyfile(path, tmp)
+            tmp.replace(target)
+            backup.record_created(target)
+            if meta.path.is_file():
+                backup.save(meta.path)
+            meta.copy(rel, f"{folder}/{name}", body.fields)
+        except OSError as exc:
+            raise HTTPException(400, f"copying failed: {exc}") from exc
+        snapshots.after_write(what)
+        return {**summary, "source": f"card:{folder}/{name}", "name": name}
+
+    @app.post("/api/samples/batch")
+    def samples_batch(body: SampleBatchIn) -> dict:
+        """Auto trim and auto gain for several samples, each written over its original with every patch
+        and project adjusted. One snapshot before and one after."""
+        if not body.trim and not body.gain:
+            raise HTTPException(400, "choose auto trim, auto gain or both")
+        targets = [card_wav(source) for source in body.sources]
+        blocked = [rel for _path, rel in targets if overwrite_block(rel)]
+        if blocked:
+            raise HTTPException(403, "factory samples are never changed: " + ", ".join(blocked[:3]))
+        what = f"auto {'trim and gain' if body.trim and body.gain else 'trim' if body.trim else 'gain'} on {len(targets)} samples"
+        snapshots.before_write(what)
+        done: list[dict] = []
+        skipped: list[dict] = []
+        for index, (path, rel) in enumerate(targets):
+            report(rel, index, len(targets))
+            try:
+                session = editor.open(path, "card:" + rel)
+            except audioedit.EditError as exc:
+                skipped.append({"path": rel, "reason": str(exc)})
+                continue
+            try:
+                notes: list[str] = []
+                if body.trim:
+                    try:
+                        start, end = editor.auto_trim(session, body.threshold)
+                        notes.append(f"trimmed {start} frames at the start, {len(session.history[0]) - end} at the end")
+                    except audioedit.EditError as exc:
+                        notes.append(str(exc))
+                if body.gain:
+                    before = audioedit.peak_db(session.data)
+                    editor.auto_gain(session, min(0.0, body.target))
+                    notes.append(f"peak {before:.1f} to {body.target:.1f} dBFS" if before is not None else "silent")
+                if session.position == 0:
+                    skipped.append({"path": rel, "reason": "; ".join(notes) or "nothing to do"})
+                    continue
+                adjusted = overwrite_original(path, rel, session)
+                done.append({"path": rel, "notes": notes, "adjusted": adjusted})
+            except (audioedit.EditError, OSError, UnicodeDecodeError) as exc:
+                skipped.append({"path": rel, "reason": str(exc)})
+            finally:
+                editor.close(session.id)
+        snapshots.after_write(what)
+        return {"done": done, "skipped": skipped}
 
     @app.post("/api/sample/delete")
     def sample_delete(body: SampleIn) -> dict:
@@ -1144,6 +1329,7 @@ def create_app(
             cache = path.with_name(path.name + ".pk")
             if cache.is_file():
                 cache.unlink()
+            samplemeta.SampleMeta(card.root).remove(rel)
         except OSError as exc:
             raise HTTPException(400, f"deleting failed: {exc}") from exc
         snapshots.after_write(what)
