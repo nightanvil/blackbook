@@ -377,12 +377,13 @@ async function mergeDialog(groups) {
   const byPath = new Map(lib.items.map((s) => [s.path, s]));
   const keep = groups.map(keeperOf);
   let deleteUnused = true;
+  let align = true;
   let plan = null;
   const body = $("smp-dialog-body");
   const actions = $("smp-dialog-actions");
   const request = (apply) => ({
     groups: groups.map((g, i) => ({ keep: "card:" + keep[i], replace: g.filter((p) => p !== keep[i]).map((p) => "card:" + p) })),
-    delete_unused: deleteUnused, apply,
+    delete_unused: deleteUnused, align, apply,
   });
   const usePills = (p) => {
     const s = byPath.get(p);
@@ -403,13 +404,16 @@ async function mergeDialog(groups) {
             : step ? el("span", { class: "mg-note" }, [
               step.references.length ? `${step.references.length} file${step.references.length > 1 ? "s" : ""} updated` : "nothing to update",
               step.skipped.length ? ` · stays in ${step.skipped.map((x) => x.split("/").slice(-2, -1)[0]).join(", ")}` : "",
-              step.delete ? " · deleted" : " · stays on the card",
+              step.delete ? " · deleted" : step.rename ? ` · stays, renamed to ${step.rename}, same info` : step.align ? " · stays, same info" : " · stays on the card",
             ].join("")) : null);
       }))),
       el("label", { class: "check", style: "margin-top:10px" },
         el("input", { type: "checkbox", checked: deleteUnused, onchange: (ev) => { deleteUnused = ev.target.checked; plan = null; render(done); } }),
         "Delete copies nobody uses afterwards"),
-      el("p", { class: "muted hint-small" }, "Info of a deleted copy moves to the kept file where the kept file has none. A snapshot is taken before and after, deleted files are copied to the local backup folder."));
+      el("label", { class: "check" },
+        el("input", { type: "checkbox", checked: align, onchange: (ev) => { align = ev.target.checked; plan = null; render(done); } }),
+        "Copies that stay get the name and the info of the kept file"),
+      el("p", { class: "muted hint-small" }, "A copy stays when a patch needs it in its own folder; renaming it updates that patch. Info of a deleted copy moves to the kept file where the kept file has none. A snapshot is taken before and after, deleted files are copied to the local backup folder."));
     fill(actions,
       el("button", { onclick: () => done(null) }, "Cancel"),
       plan

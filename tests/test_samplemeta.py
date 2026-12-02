@@ -171,7 +171,17 @@ def test_merge_keeps_a_copy_that_a_patch_needs(card: Path, tmp_path: Path) -> No
         '<?xml version="1.0" encoding="UTF-8"?>\n<document><session version="1"><track type="samtrack">'
         '<cell type="samasst"><params filename="Kick.wav"/></cell></track></session></document>\n', encoding="utf-8")
     with client_for(card, tmp_path) as client:
+        client.put("/api/sample/meta", json={"source": "card:Samples/Pack/BD.wav", "fields": {"device": "DFAM", "type": "BD", "tags": ["DIRT"]}})
         body = {"groups": [{"keep": "card:Samples/Pack/BD.wav", "replace": ["card:UserPatches/OneShots/Mine/Kick.wav"]}], "apply": True}
         plan = client.post("/api/samples/merge", json=body).json()["plan"]
         assert plan[0]["skipped"] == ["UserPatches/OneShots/Mine/patch.xml"] and not plan[0]["delete"]
-    assert (patch / "Kick.wav").exists()
+        assert plan[0]["rename"] == "BD.wav"
+        # The copy the patch needs stays, under the name and with the info of the kept file
+        assert not (patch / "Kick.wav").exists() and (patch / "BD.wav").exists()
+        assert 'filename="BD.wav"' in (patch / "patch.xml").read_text(encoding="utf-8")
+        info = client.get("/api/sample/info", params={"src": "card:UserPatches/OneShots/Mine/BD.wav"}).json()
+        assert info["meta"] == {"device": "DFAM", "type": "BD", "tags": ["DIRT"]}
+        # Without align the copy stays as it is
+        shutil.copyfile(card / "Samples" / "Pack" / "BD.wav", patch / "Other.wav")
+        plan = client.post("/api/samples/merge", json={**body, "groups": [{"keep": "card:Samples/Pack/BD.wav", "replace": ["card:UserPatches/OneShots/Mine/Other.wav"]}], "align": False, "delete_unused": False}).json()["plan"]
+        assert plan[0]["rename"] is None and (patch / "Other.wav").exists()

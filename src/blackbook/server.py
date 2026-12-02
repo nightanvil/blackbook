@@ -228,6 +228,7 @@ class MergeGroupIn(BaseModel):
 class MergeIn(BaseModel):
     groups: list[MergeGroupIn]
     delete_unused: bool = True
+    align: bool = True
     apply: bool = False
 
 
@@ -1114,17 +1115,7 @@ def create_app(
         if errors:
             raise HTTPException(400, "; ".join(errors))
         target = path.with_name(new_name)
-        updates: list[tuple[Path, bytes, int, str]] = []
-        for ref in find_references(card.root, rel):
-            xml_path = card.root / ref.xml
-            if any(u[0] == xml_path for u in updates):
-                continue
-            raw = xml_path.read_bytes()
-            bom = raw.startswith(b"\xef\xbb\xbf")
-            text = raw.decode("utf-8-sig")
-            new_text, count = sampleupdate.rename_in_text(text, ref.xml, rel, new_name)
-            if count:
-                updates.append((xml_path, (b"\xef\xbb\xbf" if bom else b"") + new_text.encode("utf-8"), count, ref.kind))
+        updates = rename_updates(rel, new_name)
         cache = path.with_name(path.name + ".pk")
         summary = {
             "path": rel,
@@ -1138,30 +1129,48 @@ def create_app(
         what = f"renaming {rel} to {new_name}"
         snapshots.before_write(what)
         try:
-            for xml_path, _data, _count, _kind in updates:
-                backup.save(xml_path)
-            backup.save(path)
-            # Through a temporary name, so a change of upper and lower case works on FAT32 and exFAT
-            temp = path.with_name(path.name + ".blackbook-rename")
-            path.rename(temp)
-            temp.rename(target)
-            backup.record_created(target)
-            for xml_path, data, _count, _kind in updates:
-                tmp = xml_path.with_name(xml_path.name + ".blackbook-tmp")
-                tmp.write_bytes(data)
-                tmp.replace(xml_path)
-            if cache.is_file():
-                cache.unlink()
-            samplemeta.SampleMeta(card.root).move(rel, card.relative(target))
+            apply_rename(path, target, updates)
         except OSError as exc:
             raise HTTPException(400, f"renaming failed: {exc}") from exc
         snapshots.after_write(what)
         new_source = "card:" + card.relative(target)
-        for session in editor.sessions.values():
-            if session.source == body.source:
-                session.source = new_source
-                session.name = new_name
         return {**summary, "source": new_source, "name": new_name}
+
+    def rename_updates(rel: str, new_name: str) -> list[tuple[Path, bytes, int, str]]:
+        """New text of every XML that references rel when the file is called new_name."""
+        updates: list[tuple[Path, bytes, int, str]] = []
+        for ref in find_references(card.root, rel):
+            xml_path = card.root / ref.xml
+            if any(u[0] == xml_path for u in updates):
+                continue
+            raw = xml_path.read_bytes()
+            bom = raw.startswith(b"\xef\xbb\xbf")
+            text = raw.decode("utf-8-sig")
+            new_text, count = sampleupdate.rename_in_text(text, ref.xml, rel, new_name)
+            if count:
+                updates.append((xml_path, (b"\xef\xbb\xbf" if bom else b"") + new_text.encode("utf-8"), count, ref.kind))
+        return updates
+
+    def apply_rename(path: Path, target: Path, updates: list[tuple[Path, bytes, int, str]]) -> None:
+        rel = card.relative(path)
+        for xml_path, _data, _count, _kind in updates:
+            backup.save(xml_path)
+        backup.save(path)
+        # Through a temporary name, so a change of upper and lower case works on FAT32 and exFAT
+        temp = path.with_name(path.name + ".blackbook-rename")
+        path.rename(temp)
+        temp.rename(target)
+        backup.record_created(target)
+        write_updates(updates)
+        cache = path.with_name(path.name + ".pk")
+        if cache.is_file():
+            cache.unlink()
+        samplemeta.SampleMeta(card.root).move(rel, card.relative(target))
+        new_source = "card:" + card.relative(target)
+        for session in editor.sessions.values():
+            if session.source == "card:" + rel:
+                session.source = new_source
+                session.name = target.name
 
     @app.get("/api/samples")
     def samples_index(factory: bool = False) -> list[dict]:
@@ -1453,14 +1462,20 @@ def create_app(
                 touched = {card.relative(u[0]) for u in updates}
                 left = [r.xml for r in find_references(card.root, rel) if r.xml not in touched]
                 deletable = body.delete_unused and not left and not overwrite_block(rel)
+                rename_to = None
+                if body.align and not deletable and not overwrite_block(rel) and path.name.casefold() != keep_path.name.casefold():
+                    clash = any(p.name.casefold() == keep_path.name.casefold() for p in path.parent.iterdir())
+                    rename_to = None if clash else keep_path.name
                 plan.append({
                     "path": rel,
                     "keep": keep_rel,
                     "references": [{"xml": card.relative(u[0]), "kind": u[3], "count": u[2]} for u in updates],
                     "skipped": skipped,
                     "delete": deletable,
+                    "rename": rename_to,
+                    "align": body.align and not deletable and not overwrite_block(rel),
                 })
-                work.append((path, rel, updates, deletable, keep_rel))
+                work.append((path, rel, rename_to, deletable, keep_rel))
         if not body.apply:
             return {"plan": plan}
         what = f"merging {len(work)} duplicate samples"
@@ -1470,10 +1485,20 @@ def create_app(
             backup.save(meta.path)
         try:
             # Different copies can point into the same XML; each later plan must start from the written text
-            for index, (path, rel, _updates, deletable, keep_rel) in enumerate(work):
+            for index, (path, rel, rename_to, deletable, keep_rel) in enumerate(work):
                 report(rel, index, len(work))
                 updates, _skipped = relink_plan(path, card.root / keep_rel)
                 write_updates(updates)
+                if not deletable and body.align and not overwrite_block(rel):
+                    # A copy that stays (a patch needs it) gets the name and the info of the kept file
+                    kept = {k: v for k, v in meta.get(keep_rel).items() if k in samplemeta.FIELDS and k != "origin"}
+                    if rename_to:
+                        target = path.with_name(rename_to)
+                        apply_rename(path, target, rename_updates(rel, rename_to))
+                        rel = card.relative(target)
+                    if kept:
+                        meta.update(rel, {**{k: None for k in samplemeta.FIELDS if k != "origin"}, **kept})
+                    continue
                 if deletable and not find_references(card.root, rel):
                     stored, kept = meta.get(rel), meta.get(keep_rel)
                     extra = {k: v for k, v in stored.items() if k in samplemeta.FIELDS and k != "origin" and not kept.get(k)}
