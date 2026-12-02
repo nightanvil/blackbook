@@ -41,7 +41,10 @@ def onset_curve(mono: np.ndarray, rate: int) -> tuple[np.ndarray, float]:
     bands = np.add.reduceat(power, edges[:-1], axis=1)
     flux = np.maximum(np.diff(np.log1p(1000.0 * bands), axis=0), 0.0).sum(axis=1)
     # Only what stands out from the surroundings counts as an onset
-    window = max(3, round(0.25 * rate / hop))
+    # The window never exceeds the curve, else "same" returns the longer of the two
+    window = min(len(flux), max(3, round(0.25 * rate / hop)))
+    if window < 1:
+        return np.zeros(0), rate / hop
     local = np.convolve(flux, np.ones(window) / window, mode="same")
     flux = np.maximum(flux - local - 0.1 * local.mean(), 0.0)
     return flux, rate / hop

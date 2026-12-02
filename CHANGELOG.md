@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ## [Unreleased]
 
+### Fixed
+
+- Tempo analysis of very short files (under about half a second, single hits) failed with an internal server error in the audio editor; such files are now reported as having no clear pulse.
+
 ## [0.5.0] - 2026-12-02
 
 ### Added

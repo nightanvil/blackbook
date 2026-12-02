@@ -63,3 +63,11 @@ def test_file_cut_off_the_beat_gets_the_free_pulse() -> None:
         assert not r["uncertain"] and r["beats"] is None
         # Half or double tempo fit a click track alike
         assert any(r["bpm"] == pytest.approx(t, rel=0.01) for t in (tempo, tempo / 2, tempo * 2))
+
+
+@pytest.mark.parametrize("seconds", [0.05, 0.24, 0.5, 0.9])
+def test_short_files_are_unsure_and_do_not_fail(seconds):
+    t = np.arange(int(RATE * seconds)) / RATE
+    hit = (np.sin(2 * np.pi * 60 * t) * np.exp(-t * 8)).astype(np.float32)
+    result = bpm.estimate(hit, RATE)
+    assert result["uncertain"] and result["bpm"] is None
