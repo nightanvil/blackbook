@@ -524,6 +524,7 @@ function renderProjectHead() {
       el("button", { class: "iconbtn-text", disabled: !proj.history || proj.histPos >= proj.history.length - 1, title: "Redo (Ctrl+Shift+Z)", onclick: () => historyGo(1) }, "↷"),
       el("button", { disabled: !dirty, onclick: () => showProjectReload() }, "Discard"),
       el("button", { class: "primary", disabled: !dirty, onclick: saveProject }, "Save to card"),
+      el("button", { title: "Rename the project and its autosave copy; projects and patches pointing into it follow", onclick: (ev) => busyWhile(ev.currentTarget, renameProject) }, "Rename"),
       el("button", { class: "danger", title: "Delete this project from the card, with its autosave copy", onclick: (ev) => busyWhile(ev.currentTarget, deleteProject) }, "Delete")),
     summary ? el("div", { class: "proj-stats" },
       stat("WAVs in folder", summary.wav_files),
@@ -535,6 +536,31 @@ function renderProjectHead() {
   renderProjectTabs();
 }
 
+async function renameProject() {
+  const name = proj.name;
+  if (isDirty() && !(await confirmDialog("Unsaved changes", "The project has unsaved changes. Renaming reloads it from the card, the changes are lost.", "Continue"))) return;
+  const newName = await askName("Rename project", "New name of the project folder. Its autosave copy, every project and patch pointing into it and the last loaded project of the device follow.", name);
+  if (!newName || newName === name) return;
+  let plan;
+  try { plan = await api("POST", "/api/project/rename", { name, new_name: newName }); } catch (err) { toast(err.message, true); return; }
+  const lines = plan.folders.map((f) => `${f.path} becomes ${f.new_path}`);
+  if (plan.references.length) {
+    lines.push("", `Updated in ${plan.references.length} file${plan.references.length > 1 ? "s" : ""}:`);
+    plan.references.forEach((r) => lines.push(`  ${r.kind === "project" ? "Project" : "Patch"} ${r.xml} (${r.count})`));
+  }
+  if (plan.last_loaded) lines.push("", "The blackbox loaded this project last; bb2-stng.mml gets the new name.");
+  lines.push("", "A snapshot is taken before and after, if the backup is set up.");
+  if (!(await confirmDialog("Rename project?", lines.join("\n"), "Rename"))) return;
+  try {
+    await api("POST", "/api/project/rename", { name, new_name: newName, apply: true });
+  } catch (err) { toast(err.message, true); return; }
+  toast(`Renamed to ${newName}`);
+  if (proj.padsOpen) closePads();
+  Object.assign(proj, { name: null, data: null, dirty: false });
+  await loadProjects();
+  showProject(newName);
+}
+
 async function deleteProject() {
   const name = proj.name;
   let info;
@@ -542,11 +568,12 @@ async function deleteProject() {
   const lines = info.folders.map((f) => `${f.folder}: ${f.files} files, ${f.wavs} WAVs, ${fmtBytes(f.bytes)}`);
   lines.push("", "The recordings in the folder are deleted with it. A snapshot is taken before, if the backup is set up, and the files are copied to the local backup folder.");
   if (info.last_loaded) lines.push("", "The blackbox loaded this project last. It starts with an empty project next time.");
-  if (info.used_by.length) lines.push("", "Still used by: " + info.used_by.join(", ") + ". These lose the samples from this folder.");
+  lines.push(...localizeLines(info, "project"));
   if (isDirty()) lines.push("", "Unsaved changes are lost.");
-  if (!(await confirmDialog(`Delete ${name}?`, lines.join("\n"), "Delete"))) return;
+  const choice = await showMessage(`Delete ${name}?`, lines.join("\n"), deleteButtons(info));
+  if (!choice) return;
   try {
-    await api("POST", "/api/project/delete", { name, apply: true });
+    await api("POST", "/api/project/delete", { name, apply: true, localize: choice === "localize" });
   } catch (err) { toast(err.message, true); return; }
   toast(`Deleted ${name}`);
   if (proj.padsOpen) closePads();

@@ -178,6 +178,21 @@ class SampleMeta:
         self.save(samples)
         return self.update(new, {"origin": old, **(fields or {})})
 
+    def move_prefix(self, old: str, new: str) -> None:
+        """Entries below the folder old move below the folder new (a renamed patch or project)."""
+        samples = self.load()
+        head = old.strip("/").casefold() + "/"
+        moved = {(new.strip("/") + "/" + k[len(head):] if k.casefold().startswith(head) else k): v for k, v in samples.items()}
+        if moved != samples:
+            self.save(moved)
+
+    def remove_prefix(self, folder: str) -> None:
+        samples = self.load()
+        head = folder.strip("/").casefold() + "/"
+        kept = {k: v for k, v in samples.items() if not k.casefold().startswith(head)}
+        if len(kept) != len(samples):
+            self.save(kept)
+
     def remove(self, rel: str) -> None:
         samples = self.load()
         key = self.find(samples, rel)

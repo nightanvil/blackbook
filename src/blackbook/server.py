@@ -31,6 +31,7 @@ from . import (
     audioedit,
     bpm,
     builder,
+    folderops,
     naming,
     padparams,
     patchedit,
@@ -86,6 +87,8 @@ CARD_WRITES = {
     "/api/sample/copy": "copying a sample",
     "/api/samples/batch": "editing samples",
     "/api/samples/merge": "merging duplicate samples",
+    "/api/patch/rename": "renaming a patch",
+    "/api/project/rename": "renaming a project",
     "/api/project/relink-missing": "pointing a missing sample to another file",
     "/api/backup/prune": "cleaning up the backup history",
     "/api/patch/tags": "saving tags",
@@ -253,6 +256,20 @@ class SampleIn(BaseModel):
 class DeletePatchIn(BaseModel):
     ref: str
     apply: bool = False
+    # Copy the samples projects use into their project folders first, as Pack does
+    localize: bool = False
+
+
+class RenamePatchIn(BaseModel):
+    ref: str
+    name: str
+    apply: bool = False
+
+
+class RenameProjectIn(BaseModel):
+    name: str
+    new_name: str
+    apply: bool = False
 
 
 class DeleteProjectIn(BaseModel):
@@ -260,6 +277,8 @@ class DeleteProjectIn(BaseModel):
     # Also delete "<name> - autosave"
     autosave: bool = True
     apply: bool = False
+    # Copy the samples other projects use from this folder into their own folders first
+    localize: bool = False
 
 
 class SampleMetaIn(BaseModel):
@@ -1790,6 +1809,158 @@ def create_app(
             backup.save(path)
         shutil.rmtree(folder)
 
+    def write_xml(xml_rel: str, text: str) -> None:
+        """Write a patch or project file with the BOM it had."""
+        path = card.root / xml_rel
+        raw = path.read_bytes()
+        backup.save(path)
+        bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
+        tmp = path.with_name(path.name + ".blackbook-tmp")
+        tmp.write_bytes(bom + text.encode("utf-8"))
+        tmp.replace(path)
+
+    def write_project_copies(plans: list) -> None:
+        """Copy the samples into the project folders and point the projects to them."""
+        meta = samplemeta.SampleMeta(card.root)
+        if meta.path.is_file():
+            backup.save(meta.path)
+        for plan in plans:
+            for source, target in plan.copies:
+                tmp = target.with_name(target.name + ".blackbook-tmp")
+                shutil.copy2(source, tmp)
+                tmp.replace(target)
+                backup.record_created(target)
+                if meta.get(card.relative(source)):
+                    meta.copy(card.relative(source), card.relative(target))
+            write_xml(plan.xml, plan.text)
+
+    def rename_card_folder(old: Path, new: Path) -> None:
+        # Through a temporary name, so a change of upper and lower case works on FAT32 and exFAT
+        temp = old.with_name(old.name + ".blackbook-rename")
+        old.rename(temp)
+        temp.rename(new)
+
+    def check_folder_name(name: str, siblings: Path, current: Path) -> str:
+        new_name = name.strip()
+        errors, _warnings = validate_name(new_name, 64)
+        if new_name.endswith(" - autosave"):
+            errors.append("names ending in - autosave belong to the device")
+        if new_name == current.name:
+            errors.append("the name is unchanged")
+        clash = [p for p in siblings.iterdir() if p.name.casefold() == new_name.casefold() and p != current]
+        if clash:
+            errors.append(f"{clash[0].name} already exists")
+        if errors:
+            raise HTTPException(400, "; ".join(errors))
+        return new_name
+
+    @app.post("/api/patch/rename")
+    def patch_rename(body: RenamePatchIn) -> dict:
+        """Rename a user patch folder and every reference into it in other patches and projects, its tags
+        and its sample info. Without apply only lists what would change."""
+        if body.ref.replace("/", "\\").split("\\")[0] != "UserPatches":
+            raise HTTPException(403, "Factory patches are never renamed.")
+        if not active_present():
+            raise HTTPException(409, "card not connected")
+        try:
+            patch_dir = card.patch_dir(body.ref)
+        except FileNotFoundError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        new_name = check_folder_name(body.name, patch_dir.parent, patch_dir)
+        old_rel = card.relative(patch_dir)
+        new_rel = card.relative(patch_dir.parent) + "/" + new_name
+        changes = folderops.rename_plan(card.root, old_rel, new_rel, skip=(old_rel + "/",))
+        summary = {"path": old_rel, "new_path": new_rel, "references": [{"xml": c.xml, "kind": c.kind, "count": c.count} for c in changes]}
+        if not body.apply:
+            return summary
+        what = f"renaming patch {old_rel} to {new_name}"
+        snapshots.before_write(what)
+        try:
+            for change in changes:
+                write_xml(change.xml, change.text)
+            own = patch_dir / "patch.xml"
+            text = own.read_bytes().decode("utf-8-sig")
+            renamed_text = folderops.set_track_name(text, new_name)
+            if renamed_text != text:
+                write_xml(card.relative(own), renamed_text)
+            index = card.load_index("UserPatches")
+            old_ref, new_ref = old_rel.replace("/", "\\"), new_rel.replace("/", "\\")
+            tags = index.tags_for(old_ref)
+            if tags:
+                backup.save(card.index_path("UserPatches"))
+                index.set_tags(old_ref, [])
+                index.set_tags(new_ref, tags)
+                index.save()
+            rename_card_folder(patch_dir, patch_dir.with_name(new_name))
+            samplemeta.SampleMeta(card.root).move_prefix(old_rel, new_rel)
+        except OSError as exc:
+            raise HTTPException(400, f"renaming failed: {exc}") from exc
+        snapshots.after_write(what)
+        return summary | {"ref": new_rel.replace("/", "\\")}
+
+    @app.post("/api/project/rename")
+    def project_rename(body: RenameProjectIn) -> dict:
+        """Rename a project folder and its autosave copy, every reference into them, the last loaded project
+        in bb2-stng.mml and the sample info. Without apply only lists what would change."""
+        if not active_present():
+            raise HTTPException(409, "card not connected")
+        projects = card.root / "Projects"
+        folder = projects / body.name
+        if "/" in body.name or "\\" in body.name or not (folder / "project.xml").is_file():
+            raise HTTPException(404, f"no project {body.name}")
+        if body.name.endswith(" - autosave"):
+            raise HTTPException(400, "rename the project itself, its autosave copy follows")
+        new_name = check_folder_name(body.new_name, projects, folder)
+        pairs = [(folder, projects / new_name)]
+        autosave = projects / f"{body.name} - autosave"
+        if autosave.is_dir():
+            target = projects / f"{new_name} - autosave"
+            if target.exists() and target.name.casefold() != autosave.name.casefold():
+                raise HTTPException(400, f"{target.name} already exists")
+            pairs.append((autosave, target))
+        changes: list = []
+        for old, new in pairs:
+            old_rel, new_rel = card.relative(old), "Projects/" + new.name
+            for change in folderops.rename_plan(card.root, old_rel, new_rel):
+                known = next((c for c in changes if c.xml == change.xml), None)
+                if known is None:
+                    changes.append(change)
+                else:
+                    known.text, more = folderops.rewrite(known.text, change.xml, old_rel,
+                        lambda f, t, o=old_rel, n=new_rel: None if folderops.is_relative(f) else folderops.moved_reference(f, t, o, n),
+                        lambda f, n=new_rel: folderops.join_reference(*n.split("/")) + "\\")
+                    known.count += more
+        settings_file = card.root / "bb2-stng.mml"
+        settings_text = settings_file.read_bytes().decode("utf-8-sig", errors="replace") if settings_file.is_file() else ""
+        names = {old.name.casefold(): new.name for old, new in pairs}
+        last = re.search(r'<preset name="([^"]*)"', settings_text)
+        last_loaded = bool(last and last.group(1).casefold() in names)
+        summary = {
+            "folders": [{"path": card.relative(o), "new_path": "Projects/" + n.name} for o, n in pairs],
+            "references": [{"xml": c.xml, "kind": c.kind, "count": c.count} for c in changes],
+            "last_loaded": last_loaded,
+        }
+        if not body.apply:
+            return summary
+        what = f"renaming project {body.name} to {new_name}"
+        snapshots.before_write(what)
+        try:
+            for change in changes:
+                write_xml(change.xml, change.text)
+            if last_loaded:
+                raw = settings_file.read_bytes()
+                backup.save(settings_file)
+                new_settings = settings_text[: last.start(1)] + names[last.group(1).casefold()] + settings_text[last.end(1):]
+                bom = b"\xef\xbb\xbf" if raw.startswith(b"\xef\xbb\xbf") else b""
+                settings_file.write_bytes(bom + new_settings.encode("utf-8"))
+            for old, new in pairs:
+                rename_card_folder(old, new)
+                samplemeta.SampleMeta(card.root).move_prefix(card.relative(new.parent) + "/" + old.name, "Projects/" + new.name)
+        except OSError as exc:
+            raise HTTPException(400, f"renaming failed: {exc}") from exc
+        snapshots.after_write(what)
+        return summary | {"name": new_name}
+
     @app.post("/api/patch/delete")
     def patch_delete(body: DeletePatchIn) -> dict:
         """Delete a user patch folder; with apply false only report what would go."""
@@ -1803,15 +1974,24 @@ def create_app(
         except FileNotFoundError as exc:
             raise HTTPException(404, str(exc)) from exc
         rel = card.relative(patch_dir)
+        plans, patch_users = folderops.copy_into_projects(card.root, rel)
         summary = folder_summary(patch_dir) | {
             "used_by": folder_users(rel, rel),
             "tags": card.load_index("UserPatches").tags_for(body.ref),
+            "projects": [
+                {"xml": p.xml, "project": p.xml.split("/")[1], "copies": len(p.copies), "renamed": p.renamed, "cleared": p.cleared}
+                for p in plans
+            ],
+            "patches": patch_users,
         }
         if not body.apply:
             return summary
         what = f"deleting patch {rel}"
         snapshots.before_write(what)
         try:
+            if body.localize:
+                write_project_copies(plans)
+            samplemeta.SampleMeta(card.root).remove_prefix(rel)
             delete_folder(patch_dir)
             index_path = card.index_path("UserPatches")
             if summary["tags"]:
@@ -1844,17 +2024,42 @@ def create_app(
             last = re.search(r'<preset name="([^"]*)"', settings_file.read_text(encoding="utf-8-sig", errors="replace"))
         except OSError:
             last = None
+        gone = tuple(card.relative(f).casefold() + "/" for f in folders)
+        plans = []
+        for f in folders:
+            for plan in folderops.copy_into_projects(card.root, card.relative(f))[0]:
+                if plan.xml.casefold().startswith(gone):
+                    continue
+                known = next((p for p in plans if p.xml == plan.xml), None)
+                if known is None:
+                    plans.append(plan)
+                else:
+                    # The same project uses both folders: plan the second on top of the first
+                    more = folderops.project_copy(card.root, plan.xml, known.text, card.relative(f))
+                    if more is not None:
+                        known.text = more.text
+                        known.copies += more.copies
+                        known.renamed += more.renamed
+                        known.cleared += more.cleared
         summary = {
             "folders": [folder_summary(f) for f in folders],
             "used_by": sorted({u for f in folders for u in folder_users(card.relative(f), card.relative(f))}),
             "last_loaded": bool(last and last.group(1).casefold() == body.name.casefold()),
+            "projects": [
+                {"xml": p.xml, "project": p.xml.split("/")[1], "copies": len(p.copies), "renamed": p.renamed, "cleared": p.cleared}
+                for p in plans
+            ],
         }
         if not body.apply:
             return summary
         what = f"deleting project {body.name}"
         snapshots.before_write(what)
         try:
+            if body.localize:
+                write_project_copies(plans)
+            meta = samplemeta.SampleMeta(card.root)
             for f in folders:
+                meta.remove_prefix(card.relative(f))
                 delete_folder(f)
         except OSError as exc:
             raise HTTPException(400, f"deleting failed: {exc}") from exc

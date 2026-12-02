@@ -673,17 +673,63 @@ async function busyWhile(button, action) {
   try { await action(); } finally { button.disabled = false; button.classList.remove("busy"); }
 }
 
+// Projects that use samples from a folder about to be deleted, and what copying them over does
+function localizeLines(info, what) {
+  if (!info.projects || !info.projects.length) return [];
+  const lines = ["", `Used by ${info.projects.length} project${info.projects.length > 1 ? "s" : ""}, because the device points a project to the samples of a ${what} instead of copying them:`];
+  info.projects.forEach((p) => lines.push(`  ${p.project}: ${p.copies} file${p.copies === 1 ? "" : "s"} to copy${p.renamed.length ? `, ${p.renamed.join(", ")}` : ""}${p.cleared ? `, ${p.cleared} empty pad${p.cleared > 1 ? "s" : ""} cleaned up` : ""}`));
+  lines.push("", "Copy to projects, then delete: each project gets its own copy in its folder, as Pack does, and keeps working. Delete only: these projects lose the samples, the device shows them as missing.");
+  return lines;
+}
+
+function deleteButtons(info) {
+  const buttons = [{ label: "Cancel", value: null }];
+  if (info.projects && info.projects.length) {
+    buttons.push({ label: "Delete only", value: "delete" }, { label: "Copy to projects, then delete", value: "localize", primary: true });
+  } else {
+    buttons.push({ label: "Delete", value: "delete", primary: true });
+  }
+  return buttons;
+}
+
+async function renamePatch(ref) {
+  const current = ref.split("\\").pop();
+  const name = await askName("Rename patch", "New name of the patch folder. Every project and patch that points into it, its tags and its sample info follow.", current);
+  if (!name || name === current) return null;
+  let plan;
+  try { plan = await api("POST", "/api/patch/rename", { ref, name }); } catch (err) { toast(err.message, true); return null; }
+  const lines = [`${plan.path}`, `becomes ${plan.new_path}`, ""];
+  if (plan.references.length) {
+    lines.push(`Updated in ${plan.references.length} file${plan.references.length > 1 ? "s" : ""}:`);
+    plan.references.forEach((r) => lines.push(`  ${r.kind === "project" ? "Project" : "Patch"} ${r.xml} (${r.count})`));
+  } else {
+    lines.push("No project or other patch points into it.");
+  }
+  lines.push("", "A snapshot is taken before and after, if the backup is set up.");
+  if (!(await confirmDialog("Rename patch?", lines.join("\n"), "Rename"))) return null;
+  try {
+    const result = await api("POST", "/api/patch/rename", { ref, name, apply: true });
+    toast(`Renamed to ${name}`);
+    if (state.baseRef === ref) state.baseRef = result.ref;
+    await loadLibrary();
+    showPatch(result.ref);
+    return result;
+  } catch (err) { toast(err.message, true); return null; }
+}
+
 async function deletePatch(ref) {
   let info;
   try { info = await api("POST", "/api/patch/delete", { ref }); } catch (err) { toast(err.message, true); return; }
   const lines = [`${info.folder}: ${info.wavs} samples, ${info.files} files, ${fmtBytes(info.bytes)}.`];
   if (info.tags.length) lines.push("", "Its tags are removed from the patch browser.");
-  if (info.used_by.length) lines.push("", "Still used by: " + info.used_by.join(", ") + ". These lose the samples from this patch; the device shows them as missing.");
+  lines.push(...localizeLines(info, "patch"));
+  if (info.patches.length) lines.push("", "Other patches pointing into it lose those samples: " + info.patches.join(", ") + ".");
   if (state.baseRef === ref) lines.push("", "The patch is open in Build; Build is emptied.");
-  lines.push("", "A snapshot is taken before, if the backup is set up, and the files are copied to the local backup folder.");
-  if (!(await confirmDialog(`Delete ${ref.split("\\").pop()}?`, lines.join("\n"), "Delete"))) return;
+  lines.push("", "A snapshot is taken before and after, if the backup is set up, and the files are copied to the local backup folder.");
+  const choice = await showMessage(`Delete ${ref.split("\\").pop()}?`, lines.join("\n"), deleteButtons(info));
+  if (!choice) return;
   try {
-    await api("POST", "/api/patch/delete", { ref, apply: true });
+    await api("POST", "/api/patch/delete", { ref, apply: true, localize: choice === "localize" });
   } catch (err) { toast(err.message, true); return; }
   toast(`Deleted ${ref.replaceAll("\\", "/")}`);
   if (state.baseRef === ref) resetBuilder();
@@ -758,6 +804,7 @@ async function showPatch(ref) {
   const editButtons = editable
     ? el("div", { style: "margin-top:10px;display:flex;gap:8px" },
         isUser ? el("button", { class: "primary", onclick: (ev) => openInBuilder(ev, ref, "edit") }, "Edit in builder") : null,
+        isUser ? el("button", { title: "Rename the patch folder; projects and patches pointing into it follow", onclick: (ev) => busyWhile(ev.currentTarget, () => renamePatch(ref)) }, "Rename") : null,
         el("button", { onclick: (ev) => openInBuilder(ev, ref, "copy") }, "Use as template"),
         deleteButton)
     : el("div", { style: "margin-top:10px;display:flex;gap:8px;align-items:center" },

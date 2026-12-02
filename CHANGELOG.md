@@ -7,6 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
+- Rename patches and projects: a user patch folder or a project with its autosave copy gets a new name, and every project and patch pointing into it, tags, sample info and the last loaded project of the device follow.
+- Deleting a patch or a project lists every project that uses samples from its folder and offers **Copy to projects, then delete**: each of them gets its own copy in its folder, as Pack does, empty pads pointing to the folder are cleared, then the folder goes.
 - Projects, Samples tab: **Relink ...** on a missing sample lists the files of the same name on the card and points the reference to the chosen one.
 - Patches: the detail of a patch lists the projects that use samples from its folder, a click opens the project.
 - Merge duplicates warns when the kept file lies in a project folder that other projects would then depend on.
