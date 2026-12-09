@@ -5,6 +5,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-09
+
+### Added
+
+- Notices: a bell in the top bar lights up when a version brings an important notice about a problem of earlier versions, with the cause, the fix and the repair. The first notice is about Pack on the device stopping at patches saved by blackbook before 0.6.0, with **Fix Pack** and whether your card is affected. Opened notices stay in the bell to read again.
+- **Found an issue** and **Idea** buttons in the top bar open a GitHub form with the version, the system and the browser filled in; nothing about the card is sent.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added
@@ -289,7 +296,8 @@ First public, very early version.
 - Update check against GitHub releases with in-place update and restart prompt.
 - Dark and light theme, built-in help, Ko-fi and GitHub links, running version in the top bar with a restart hint after code changes.
 
-[Unreleased]: https://github.com/nightanvil/blackbook/compare/v0.6.0...HEAD
+[Unreleased]: https://github.com/nightanvil/blackbook/compare/v0.6.1...HEAD
+[0.6.1]: https://github.com/nightanvil/blackbook/compare/v0.6.0...v0.6.1
 [0.6.0]: https://github.com/nightanvil/blackbook/compare/v0.5.1...v0.6.0
 [0.5.1]: https://github.com/nightanvil/blackbook/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/nightanvil/blackbook/compare/v0.4.0...v0.5.0
