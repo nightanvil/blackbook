@@ -13,7 +13,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 - Samples: sample folders on the computer as a source (**Library folders ...**, stored in `.blackbook/settings.json`, besides `--library`). blackbook only reads them: play, format and tempo, which files are already on the card, **Not on the card yet**, and **Copy to card ...** by the name scheme.
 - Samples: **Rename ...** for the selected samples renames them by the name scheme, each in its folder, with a list of the new names first. Device, type, tags and key chosen in the dialog apply to all, the rest comes from the info of each file; patches and projects follow.
 - Audio editor: cue markers (**Add marker** or `M`, drag the flag, **Delete marker**, **Clear markers**) and a loop (**Loop = selection**, drag the L and E handles, **▶ Loop**, **Crossfade** in ms) stored in the WAV as `cue ` and `smpl` chunks, with undo. A Slicer or Shredder takes the markers with From WAV markers; a multisample zone takes the loop with Use edited sample.
-- Projects: empty pads that the blackbox stored as the folder of a loaded patch are marked, because Pack on the device stops at them with "a file couldn't be copied". A yellow **Pack** on the project card and "empty pads stop Pack" in the project head show them; a click cleans up the project and its autosave copy, **Fix Pack** above the project list cleans up every project. Only these pads change.
 - The port of blackbook can be set in `.blackbook/settings.json` (`"port"`, default 8765) for computers where another program uses port 8765. `--port` on the command line still works and wins over the setting.
 
 ### Changed
@@ -24,7 +23,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Fixed
 
-- One-shot and loop patches saved by blackbook no longer contain the empty pads. The blackbox turned them into the patch folder when it loaded such a patch into a project, and Pack on the device stopped there with "a file couldn't be copied". Saving an edited patch removes them, **Fix Pack** in Projects also cleans them out of existing user patches. Save patch from a project leaves them out too.
+- Pack on the device stopped with "a file couldn't be copied" in projects that use a one-shot or loop patch saved by blackbook: blackbook wrote the empty pads into the patch, and the blackbox turned them into the patch folder. Patches no longer contain them. **Fix Pack** in Projects (a yellow **Pack** marks the affected projects) cleans up those projects and removes the empty pads from existing user patches.
 - Choosing another backup folder frees the old one for other blackbook instances.
 - Delay and reverb of the preview: changing them, or the mixer, while loops play no longer leaves the loops dry; sounding loops follow delay, reverb, mixer and master level.
 - Euclid and Humanize: Cancel also removes the pattern from undo.
