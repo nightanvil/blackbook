@@ -17,6 +17,26 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 - Audio editor: Save as new file and Use edited sample keep the extra chunks of the original WAV (tempo, root note, markers, loop and others) instead of writing only the audio.
 - If the port is already in use, blackbook stops with a message that says how to choose another port, instead of an error from the web server. blackbook does not switch to another port by itself.
+- While a backup folder is set but cannot be reached (for example an external drive that is not connected), blackbook writes nothing to the card and shows a bar at the top with **Other folder**. Before, it wrote without a snapshot.
+
+### Fixed
+
+- Delay and reverb of the preview: changing them, or the mixer, while loops play no longer leaves the loops dry; sounding loops follow delay, reverb, mixer and master level.
+- Euclid and Humanize: Cancel also removes the pattern from undo.
+- An unloaded track can no longer be edited until Save to card.
+- Audio editor: a click on a marker flag is no undo step; errors of undo and redo are shown; 32 bit PCM is kept exactly; 64 bit float files are refused when opened, not when saved.
+- Shredder: a note that switches a Toggle slice off no longer leaves an effect chain behind during playback.
+- Relink of missing samples also points patches to the chosen file when only the case of the folder differs.
+- Merging sample folders with matching names no longer lets two copies get the same new name; a rename never overwrites another file.
+- Multisample patches with a zone on an invalid cell give a message instead of a server error.
+- Importing samples now runs under the write lock and takes a snapshot afterwards.
+- `.blackbook/settings.json` is saved atomically; a damaged file is kept as `.damaged`.
+- Smaller fixes: the toast when the card comes back, Esc during a sync, the velocity lane of an empty sequence, the snapshot command releases the backup lock, Clear folder pads skips files it cannot read, the sample info file gets a copy in `backups/` before it is changed.
+
+### Security
+
+- Requests from other web sites are refused, so a page open in the same browser cannot use the blackbook API.
+- Snapshot ids and paths from requests are checked: no git options, no `..`.
 
 ## [0.5.1] - 2026-12-02
 

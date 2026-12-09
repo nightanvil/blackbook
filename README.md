@@ -18,7 +18,7 @@ blackbook is free and stays free. If it helps you, you can buy me a coffee on [K
 |---|---|
 | Next | Evaluate whether the device reads cue markers and the loop from the WAV |
 | Then | Batch fades in the Samples tab |
-| Later | Build check and firmware test suite (probe files saved by each firmware, shown in this README), external editor (Reaper), project tools (pack, clean, rename), sample organization, card and firmware tools |
+| Later | Build check and firmware test suite (probe files saved by each firmware, shown in this README), external editor (Reaper), project tools (pack, clean, duplicate, archive), sample organization, card and firmware tools |
 | Done | Sample folders on the computer as a source in the Samples tab, batch rename by the name scheme, cue markers and a loop with crossfade in the audio editor, clean up empty pads that make Pack fail on the device, port of blackbook set in the settings, clear message when the port is taken, rename patches and projects with every reference, delete with copies into the projects that use the folder, relink missing samples, merge duplicates, backup clean-up, sample browser with folder tree and info, sample info on the card (device, type, tags, tempo, key) with audio hash and identical files, name scheme with your devices, copy into the library, auto trim and auto gain in the editor and for many samples at once, tempo and beat grid in the audio editor, MIDI CC numbers of the blackbox on the controls, tempo analysis for loops and recordings, beat grid on the waveform of loop pads, loop and fade for one-shot pads, click-free edits while listening, Slicer preview from the first slices, Unload of a track with undo, Slicer patches and Slicer tracks (slices, Quant, Seq, Loop, Sync, piano roll, project play), multisample patches complete (zone map, keys, Sound, Setup and envelope, window and loop points per zone, sets from file names, also in projects), piano roll for multisample sequences, multisample tracks in project play, multi-select, move, copy and paste of notes in step grid and piano roll, project tempo editable, loops time-stretched to the tempo without a change of pitch, loop groups in project play, project play (all sequences together), piano roll for Shredder sequences with playback, every editor change heard live while listening, Shredder patches (slices from a grid, transients or WAV markers, grain settings, grain preview from measured rules, also in projects), envelope (attack, decay, sustain) in the browser preview from measured curves, filter, resonance and overdrive in the browser preview from measured curves, delay and reverb in the browser preview (pad and track sends, master FX and mixer editable in projects, Master FX section in Build, modelled on measurements), local clone of the card with two-way sync, save a project track as a patch, pads light up while a sequence plays, missing samples and deleted patches marked in projects, pads numbered as on the device (pad 1 top left), loop patches with loop groups (also in projects), multi-select of pads, delete patches and projects, log, Samples tab for all WAVs on the card, change the patch of a project track, projects view like the device, step sequencer for one-shot tracks with playback, Euclid and humanize, pads and MIDI channels per track, sample rename with reference update, patch list, tags, one-shot pad editor with all device settings, waveform and audio editor (pads, patches, projects, overwrite with reference update), multisample basics, backup, installer, updates, eject |
 
 ## What it does
@@ -157,6 +157,8 @@ If it says "command not found", install it with the command for your distributio
 
 blackbook opens in your browser at <http://127.0.0.1:8765/>. If the browser does not open, copy that address from the terminal window into your browser.
 
+**The backup is on an external drive?** While a backup folder is set but cannot be reached, blackbook does not change the card and says so at the top. Connect the drive, or choose another folder in the Backup tab.
+
 **Port 8765 already in use?** If another program on your computer uses port 8765, blackbook stops with a message and tells you what to do. Choose another port in `.blackbook/settings.json` in the blackbook folder: change the line `"port": 8765` to a free number from 1024 to 65535, for example `"port": 8766`, save the file and start blackbook again. The address in the browser then ends in that number. `.blackbook` is a hidden folder: on macOS press `Cmd+Shift+.` in the Finder, on Linux `Ctrl+H` in the file manager to see it. Started from a terminal, `--port 8766` after the start script does the same for one start. blackbook never switches to another port by itself, so other programs that talk to blackbook keep finding it.
 
 Connect the blackbox 2 over USB and switch it to **microSD mode** (or put its card into a card reader). blackbook finds the card by itself, also when you connect it later.
@@ -176,7 +178,7 @@ git is a free program that keeps every version of a set of files. Programmers us
 blackbook uses git as a **time machine for your card**:
 
 - A **snapshot** stores the state of the card at one moment. blackbook takes one when you connect the card, before it writes to the card and after it has written.
-- In the **Backup** tab you see all snapshots, what changed between them, and you can bring back a single file, a folder or the whole card as it was.
+- In the **Backup** tab you see all snapshots, what changed between them, and you can bring back a single file, a folder or everything the backup holds as it was. The backup holds your projects, user patches, samples and the settings of the device; the factory patches (about 8 GB) are left out, they can be downloaded from 1010music again.
 - Files that did not change are stored only once, so many snapshots need little extra space.
 - The snapshots are kept in a folder on your computer that you choose. Nothing is uploaded anywhere.
 
@@ -186,8 +188,8 @@ You never have to use git yourself, blackbook does everything in the background,
 
 ## First steps
 
-1. **Set up the backup.** On the first start a welcome window offers it. **Set up backup** creates the folder `blackbook-backup` in your documents folder, **Choose folder** lets you pick another place on your computer (not on the card). The first snapshot copies the whole card and can take several minutes, keep blackbook open until it is done. From then on blackbook takes snapshots by itself. If you click **Later**, a bar at the top reminds you. Without git: copy the whole card to your computer yourself.
-2. Look around in **Projects** and **Patches**. Nothing is written to the card unless you click **Write to card**.
+1. **Set up the backup.** On the first start a welcome window offers it. **Set up backup** creates the folder `blackbook-backup` in your documents folder, **Choose folder** lets you pick another place on your computer (not on the card). The first snapshot copies everything except the factory patches and can take several minutes, keep blackbook open until it is done. From then on blackbook takes snapshots by itself. If you click **Later**, a bar at the top reminds you. Without git: copy the whole card to your computer yourself.
+2. Look around in **Projects** and **Patches**. Looking changes nothing. Build writes with **Write to card**, a project with **Save to card**; Rename, Delete and tags write at once after a question. Before and after every write blackbook takes a snapshot.
 3. Every write shows a review first: what is copied, what changes.
 
 The built-in help (**?** at the top right, or `F1`) explains more.
@@ -216,7 +218,7 @@ Your settings, your backup and your card are not touched by an update.
 | Backup with all snapshots | the backup folder you chose, by default `blackbook-backup` in your documents folder | **yes**, this is your safety net. It is a folder like any other, you can copy it to an external drive. |
 | Backup settings | `blackbook-backup.toml` inside the backup folder: what is backed up, automatic snapshots on or off | yes, part of the backup |
 | blackbook settings | `.blackbook/settings.json` in the blackbook folder: where the card and the backup folder are, the port (`"port": 8765`), name scheme, library folders | small, blackbook asks again if it is missing |
-| Copies of changed index files | `backups/` in the blackbook folder | as an extra safety net |
+| The first version of every card file blackbook changes or deletes, per start of blackbook | `backups/` in the blackbook folder | as an extra safety net |
 | Program and helpers | the blackbook folder, including `.tools` and `.venv` | no, can be downloaded again. `.tools` and `.venv` are created again on the next start if you delete them. |
 
 > [!CAUTION]

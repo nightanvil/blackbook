@@ -1,8 +1,10 @@
 """Tracks, MIDI channels and sequences of a project.xml, read and targeted writes.
 
-Writes touch only the track attributes `midiinchan`, `midioutchan` and the mixer values, the `<params>`
-of the edited `noteseq` cells and their `<sequence>` element, and the params of the master `fxdelay` and
-`fxblkreverb` cells. Everything else stays byte-identical.
+Writes touch only what was changed: the track attributes `midiinchan`, `midioutchan` and the mixer
+values, the `<params>` of the edited `noteseq` cells and their `<sequence>` element, the params of the
+master `fxdelay` and `fxblkreverb` cells, `globtempo`, pad and zone cells of edited pads, multisample
+zones and Slicer slices, the loop groups of loop tracks, and unloaded tracks. Everything else stays
+byte-identical.
 """
 
 from __future__ import annotations
@@ -504,7 +506,7 @@ def apply_changes(text: str, changes: list[TrackChange], fx: dict | None = None,
                 body = re.sub(r"(?<!\r)\n", "\r\n", body)
         if change.pad_updates or change.groups is not None:
             if track.type not in PAD_TRACKS:
-                raise SequenceError(f"track {change.index} is not a one-shot, loop or Shredder track")
+                raise SequenceError(f"track {change.index} has no pads blackbook edits: " + ", ".join(sorted(PAD_TRACKS)) + " only")
             if change.groups is not None and track.type != "looptrack":
                 raise SequenceError(f"track {change.index} is not a loop track")
             errors: list[str] = []

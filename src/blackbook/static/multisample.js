@@ -213,7 +213,7 @@ function markMultisampleNote(note, zone, on) {
 
 const MULTISAMPLE_HINTS = {
   Sound: "Level, pitch, pan, filter and drive apply to every zone. Poly sets how many notes sound at once. A multisample has no Delay and Reverb of its own, as on the device: it reaches the master effects only through the track sends of the project mixer. ▶ plays the selected zone at its root note with these settings and the envelope (FX button, top bar; modelled on recordings of the device).",
-  Setup: "Loop repeats the part between the loop points of each zone while a note is held: Forward from loop start to loop end, Bidirect back and forth. Fade blends the end of the loop into its start. Launch: Gate plays while the note is held, Trigger plays the zone to its end. Reverse plays every zone backwards. Interp is the resampling quality on the device; here it makes no difference.",
+  Setup: "Loop repeats the part between the loop points of each zone while a note is held: Forward from loop start to loop end, Bidirect back and forth. Fade blends the end of the loop into its start. Launch: Gate plays while the note is held, Trigger plays the zone to its end, Toggle plays until the next note switches it off. Reverse plays every zone backwards. Interp is the resampling quality on the device; here it makes no difference.",
   "Env/LFO": "Times and curve shapes of the envelope are measured on the device. ▶ plays attack, decay and sustain; release and LFO are heard on the device only.",
 };
 

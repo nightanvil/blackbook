@@ -1,6 +1,6 @@
 """Name scheme for samples: devices, types and tags, stored in settings.json under "naming".
 
-A name is built as TYPE_DEVICE[_TAG][_NOTE][_TEMPO BPM][_KEY]_NNN.wav and the file goes into the folder
+A name is built as TYPE_DEVICE[_TAG][_TEMPOBPM][_KEY]_NNN.wav (key or note in one field) and the file goes into the folder
 of its device, Samples/<DEVICE>/ by default. The browser builds the name; the server checks it.
 """
 
