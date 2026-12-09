@@ -225,3 +225,39 @@ def test_patch_lists_the_projects_that_use_it(card: Path, tmp_path: Path) -> Non
     with client_for(card, tmp_path) as client:
         assert client.get("/api/patch", params={"ref": "UserPatches\\OneShots\\Mine"}).json()["projects"] == ["Song"]
         assert client.get("/api/patch", params={"ref": "Patches\\OneShots\\Kit A"}).json()["projects"] == []
+
+
+def test_batch_names_count_up_per_folder_and_keep_good_names() -> None:
+    items = [
+        {"path": "Samples/A/zz.wav", "fields": {"device": "LXR", "type": "BD", "tags": ["DIRT", "CLEAN"]}},
+        {"path": "Samples/A/aa.wav", "fields": {"device": "LXR", "type": "BD", "tags": ["DIRT"], "bpm": 123.6, "key": "Am"}},
+        {"path": "Samples/A/BD_LXR_DIRT_004.wav", "fields": {"device": "LXR", "type": "BD", "tags": ["DIRT"]}},
+        {"path": "Samples/A/none.wav", "fields": {"type": "BD"}},
+        {"path": "Samples/A/key.wav", "fields": {"device": "LXR", "type": "BD", "key": "H2"}},
+    ]
+    names = {"Samples/A": ["zz.wav", "aa.wav", "BD_LXR_DIRT_004.wav", "BD_LXR_DIRT_001.wav", "none.wav", "key.wav"]}
+    plans = {p["path"]: p for p in naming.batch_names(items, True, names)}
+    assert plans["Samples/A/aa.wav"]["new_name"] == "BD_LXR_DIRT_124BPM_Am_001.wav"
+    assert plans["Samples/A/zz.wav"]["new_name"] == "BD_LXR_DIRT_005.wav"
+    assert plans["Samples/A/BD_LXR_DIRT_004.wav"]["reason"] == "already named"
+    assert plans["Samples/A/none.wav"]["reason"] == "no device or type"
+    assert "looks wrong" in plans["Samples/A/key.wav"]["reason"]
+
+
+def test_batch_rename_endpoint_uses_common_fields_and_moves_info(card: Path, tmp_path: Path) -> None:
+    with client_for(card, tmp_path) as client:
+        client.put("/api/sample/meta", json={"source": "card:Samples/Pack/BD.wav", "fields": {"device": "LXR", "type": "BD", "notes": "keep me"}})
+        sources = ["card:Samples/Pack/BD.wav", "card:Samples/Pack/SD.wav"]
+        plan = client.post("/api/samples/rename", json={"sources": sources}).json()
+        assert [(i["name"], i["new_name"], i["reason"]) for i in plan["items"]] == [
+            ("BD.wav", "BD_LXR_001.wav", ""), ("SD.wav", "", "no device or type")]
+        plan = client.post("/api/samples/rename", json={"sources": sources, "common": {"device": "TR8", "tags": ["DIRT"]}}).json()
+        assert [i["new_name"] for i in plan["items"]] == ["BD_TR8_DIRT_001.wav", ""]
+        assert client.post("/api/samples/rename", json={"sources": ["card:Patches/OneShots/Kit A/Kick.wav"]}).status_code == 403
+        done = client.post("/api/samples/rename", json={"sources": sources, "common": {"device": "TR8", "type": "SD"}, "apply": True}).json()
+        assert {r["new_path"] for r in done["renamed"]} == {"Samples/Pack/SD_TR8_001.wav", "Samples/Pack/SD_TR8_002.wav"}
+        index = {s["path"]: s for s in client.get("/api/samples").json()}
+        first = index["Samples/Pack/SD_TR8_001.wav"]["meta"]
+        assert first["device"] == "TR8" and first["type"] == "SD" and first["notes"] == "keep me"
+        # The project that used BD.wav points to the new name
+        assert "SD_TR8_001.wav" in (card / "Projects" / "Song" / "project.xml").read_text(encoding="utf-8-sig")

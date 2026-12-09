@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
+- Samples: **Rename ...** for the selected samples renames them by the name scheme, each in its folder, with a list of the new names first. Device, type, tags and key chosen in the dialog apply to all, the rest comes from the info of each file; patches and projects follow.
 - Audio editor: cue markers (**Add marker** or `M`, drag the flag, **Delete marker**, **Clear markers**) and a loop (**Loop = selection**, drag the L and E handles, **▶ Loop**, **Crossfade** in ms) stored in the WAV as `cue ` and `smpl` chunks, with undo. A Slicer or Shredder takes the markers with From WAV markers; a multisample zone takes the loop with Use edited sample.
 - Projects: empty pads that the blackbox stored as the folder of a loaded patch are marked, because Pack on the device stops at them with "a file couldn't be copied". A yellow **Pack** on the project card and "empty pads stop Pack" in the project head show them; a click cleans up the project and its autosave copy, **Fix Pack** above the project list cleans up every project. Only these pads change.
 - The port of blackbook can be set in `.blackbook/settings.json` (`"port"`, default 8765) for computers where another program uses port 8765. `--port` on the command line still works and wins over the setting.

@@ -86,6 +86,7 @@ CARD_WRITES = {
     "/api/sample/meta": "saving sample info",
     "/api/sample/copy": "copying a sample",
     "/api/samples/batch": "editing samples",
+    "/api/samples/rename": "renaming samples",
     "/api/samples/merge": "merging duplicate samples",
     "/api/patch/rename": "renaming a patch",
     "/api/project/rename": "renaming a project",
@@ -306,6 +307,13 @@ class SampleBatchIn(BaseModel):
     gain: bool = False
     threshold: float = audioedit.TRIM_THRESHOLD_DB
     target: float = audioedit.AUTO_GAIN_DB
+
+
+class BatchRenameIn(BaseModel):
+    sources: list[str]
+    common: dict = {}  # device, type, tags, key for every file; empty values keep the info of each file
+    use_bpm: bool = False
+    apply: bool = False
 
 
 class RenameIn(BaseModel):
@@ -1249,6 +1257,57 @@ def create_app(
             if session.source == "card:" + rel:
                 session.source = new_source
                 session.name = target.name
+
+    @app.post("/api/samples/rename")
+    def samples_rename(body: BatchRenameIn) -> dict:
+        """Rename several samples by the name scheme, each in its folder, with every reference.
+
+        Device, type, tags and key come from common where given, else from the info of each file; the
+        info of each renamed file is updated to match. Without apply only lists the new names."""
+        targets = [card_wav(source) for source in body.sources]
+        blocked = [rel for _path, rel in targets if overwrite_block(rel)]
+        if blocked:
+            raise HTTPException(403, "Factory samples are never renamed: " + ", ".join(blocked[:3]))
+        meta = samplemeta.SampleMeta(card.root)
+        stored = meta.load()
+        common = {k: v for k, v in body.common.items() if k in ("device", "type", "tags", "key") and v not in (None, "", [])}
+        items = []
+        folders: dict[str, list[str]] = {}
+        for path, rel in targets:
+            own = stored.get(meta.find(stored, rel) or rel, {})
+            fields = {k: own.get(k) for k in ("device", "type", "tags", "bpm", "key") if own.get(k) not in (None, "", [])}
+            items.append({"path": rel, "fields": {**fields, **common}})
+            folder = rel.rpartition("/")[0]
+            if folder not in folders:
+                folders[folder] = [p.name for p in path.parent.iterdir()]
+        plans = naming.batch_names(items, body.use_bpm, folders)
+        summary = {"items": [
+            {"path": p["path"], "name": p["name"], "new_name": p["new_name"], "reason": p["reason"],
+             "too_long": len(p["new_name"]) > naming.DISPLAY_LENGTH}
+            for p in plans
+        ]}
+        todo = [p for p in plans if p["new_name"]]
+        if not body.apply or not todo:
+            return summary
+        what = f"renaming {len(todo)} sample{'s' if len(todo) > 1 else ''} by the name scheme"
+        snapshots.before_write(what)
+        if meta.path.is_file():
+            backup.save(meta.path)
+        renamed = []
+        try:
+            for index, plan in enumerate(todo):
+                report(plan["path"], index, len(todo))
+                path = card.root / plan["path"]
+                target = path.with_name(plan["new_name"])
+                apply_rename(path, target, rename_updates(plan["path"], plan["new_name"]))
+                new_rel = card.relative(target)
+                info = {k: plan["fields"].get(k) for k in ("device", "type", "tags", "key")}
+                samplemeta.SampleMeta(card.root).update(new_rel, info)
+                renamed.append({"path": plan["path"], "new_path": new_rel, "source": "card:" + new_rel})
+        except (OSError, ValueError) as exc:
+            raise HTTPException(400, f"renaming failed after {len(renamed)} files: {exc}") from exc
+        snapshots.after_write(what)
+        return summary | {"renamed": renamed}
 
     @app.get("/api/samples")
     def samples_index(factory: bool = False) -> list[dict]:

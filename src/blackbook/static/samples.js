@@ -307,6 +307,7 @@ function batchBar(selectable, allOn) {
     el("button", { class: "small", disabled: !count, onclick: go(true, false), title: "Cut the silence at the start and the end of every selected sample" }, "Auto trim"),
     el("button", { class: "small", disabled: !count, onclick: go(false, true), title: "Bring the loudest peak of every selected sample to the level, as loud as it gets without clipping" }, "Auto gain"),
     el("button", { class: "small", disabled: !count, onclick: go(true, true) }, "Trim + gain"),
+    el("button", { class: "small", disabled: !count, title: "Rename the selected samples by the name scheme, each in its folder; patches and projects follow", onclick: () => batchRenameDialog() }, "Rename ..."),
     $("smp-dupes").checked ? el("button", { class: "small primary", title: "Per group of identical files keep one; projects use it instead of the others", onclick: () => mergeDialog(visibleGroups()) }, "Merge duplicates ...") : null);
 }
 
@@ -669,6 +670,86 @@ async function namingDialog(s, mode) {
   };
 
   api("GET", "/api/bpm?src=" + encodeURIComponent(s.source)).then((r) => { analysis = r; refresh(); }).catch(() => { analysis = { uncertain: true }; refresh(); });
+  return smpDialog((done) => { current = done; render(done); });
+}
+
+// Several samples renamed by the name scheme: what the dialog sets applies to all, the rest comes from the info of each file
+async function batchRenameDialog() {
+  const scheme = await loadScheme();
+  const chosen = lib.items.filter((s) => lib.sel.has(s.source) && !s.factory);
+  if (!chosen.length) return;
+  const sources = chosen.map((s) => s.source);
+  const f = { device: "", type: "", tags: [], key: "", useBpm: false };
+  let plan = null;
+  let token = 0;
+  const body = $("smp-dialog-body");
+  const actions = $("smp-dialog-actions");
+  const common = () => ({ device: f.device, type: f.type, tags: f.tags, key: f.key });
+  const chip = (label, on, title, onclick) => el("button", { type: "button", class: "chip" + (on ? " on" : ""), title, onclick }, label);
+  const section = (label, ...content) => el("div", { class: "nd-section" }, el("div", { class: "label" }, label), ...content);
+  let current = null;
+
+  const preview = async () => {
+    const mine = ++token;
+    try {
+      const result = await api("POST", "/api/samples/rename", { sources, common: common(), use_bpm: f.useBpm });
+      if (mine !== token) return;
+      plan = result;
+    } catch (err) { plan = { error: err.message, items: [] }; }
+    render(current);
+  };
+  const render = (done) => {
+    const items = plan ? plan.items : [];
+    const todo = items.filter((i) => i.new_name);
+    const groups = [...new Set(scheme.types.map((t) => t.group))];
+    const keyBad = f.key && !KEY_PATTERN.test(f.key);
+    fill(body,
+      el("h2", {}, `Rename ${chosen.length} sample${chosen.length > 1 ? "s" : ""}`),
+      el("p", { class: "muted hint-small" }, "What you choose here applies to every file; what you leave open comes from the sample info of each file. Each file stays in its folder, numbers count up per folder. Patches and projects follow, the info of each file is updated."),
+      section("Device",
+        el("div", { class: "chips" }, scheme.devices.map((d) => chip(d.code, f.device === d.code, d.name, () => { f.device = f.device === d.code ? "" : d.code; preview(); })))),
+      section("Type",
+        groups.map((g) => el("div", { class: "chips nd-group" }, el("span", { class: "muted nd-group-name" }, g),
+          scheme.types.filter((t) => t.group === g).map((t) => chip(t.code, f.type === t.code, t.name, () => { f.type = f.type === t.code ? "" : t.code; preview(); }))))),
+      section("Tags",
+        el("div", { class: "chips" }, scheme.tags.map((t) => chip(t, f.tags.includes(t), f.tags[0] === t ? "In the name" : "Click to add", () => {
+          f.tags = f.tags.includes(t) ? f.tags.filter((x) => x !== t) : [...f.tags, t];
+          preview();
+        }))),
+        el("div", { class: "muted hint-small" }, "Chosen tags replace the tags of every file; the first goes into the name.")),
+      section("Tempo and key",
+        el("div", { class: "nd-inline" },
+          el("label", { class: "check", title: "Write the tempo from the info of each file into its name, as 124BPM" },
+            el("input", { type: "checkbox", checked: f.useBpm, onchange: (ev) => { f.useBpm = ev.target.checked; preview(); } }), "Tempo in name"),
+          el("input", { type: "text", value: f.key, placeholder: "Key for all: Am, C2", class: "nd-key" + (keyBad ? " bad" : ""), maxlength: 4,
+            onchange: (ev) => { f.key = ev.target.value.trim(); preview(); } }))),
+      section("New names",
+        !plan ? el("p", { class: "muted" }, "Building the names ...")
+          : plan.error ? el("p", { class: "err" }, plan.error)
+            : el("table", { class: "nd-table nd-rename" }, el("tbody", {}, items.map((i) => el("tr", {},
+              el("td", { class: "muted" }, i.path.replace(/\/[^/]*$/, "/")),
+              el("td", {}, i.name),
+              el("td", {}, "→"),
+              i.new_name
+                ? el("td", { class: i.too_long ? "warn" : "", title: i.too_long ? "Longer than the device shows; it is cut on the screen" : "" }, el("b", {}, i.new_name))
+                : el("td", { class: "muted" }, i.reason === "already named" ? "stays, already named" : `skipped: ${i.reason}`)))))));
+    fill(actions,
+      el("button", { onclick: () => done(null) }, "Cancel"),
+      el("button", { class: "primary", disabled: !todo.length, onclick: (ev) => busyWhile(ev.currentTarget, () => submit(done)) },
+        todo.length ? `Rename ${todo.length}` : "Rename"));
+  };
+  const submit = async (done) => {
+    let result;
+    try {
+      result = await api("POST", "/api/samples/rename", { sources, common: common(), use_bpm: f.useBpm, apply: true });
+    } catch (err) { toast(err.message, true); return; }
+    done(true);
+    const renamed = result.renamed || [];
+    lib.sel.clear();
+    toast(`Renamed ${renamed.length} sample${renamed.length === 1 ? "" : "s"}`);
+    loadSamples(true);
+  };
+  preview();
   return smpDialog((done) => { current = done; render(done); });
 }
 

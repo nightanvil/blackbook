@@ -89,6 +89,55 @@ def check(scheme: dict) -> list[str]:
     return errors
 
 
+# Key or note in a name: a letter A to G, optional # or b, then m or an octave (Am, F#m, C2)
+KEY = re.compile(r"^[A-G](#|b)?(m|-?\d)?$")
+
+
+def prefix(fields: dict, use_bpm: bool) -> str:
+    """TYPE_DEVICE[_TAG][_TEMPOBPM][_KEY] from sample info; the first tag goes into the name."""
+    parts = [fields.get("type", ""), fields.get("device", "")]
+    tags = fields.get("tags") or []
+    if tags:
+        parts.append(tags[0])
+    if use_bpm and fields.get("bpm"):
+        parts.append(f"{round(float(fields['bpm']))}BPM")
+    if fields.get("key"):
+        parts.append(fields["key"])
+    return "_".join(p for p in parts if p)
+
+
+def batch_names(items: list[dict], use_bpm: bool, folder_names: dict[str, list[str]]) -> list[dict]:
+    """Names from the scheme for several samples.
+
+    items: path (card relative), fields (device, type, tags, bpm, key). folder_names: current file names
+    per folder. A file whose name already has its prefix and a number keeps it; the others get the next
+    free numbers per folder and prefix, in the order of their current names.
+    """
+    taken = {folder: {n.casefold() for n in names} for folder, names in folder_names.items()}
+    plans: list[dict] = []
+    for item in sorted(items, key=lambda i: i["path"].casefold()):
+        folder, _, name = item["path"].rpartition("/")
+        fields = item["fields"]
+        plan = {"path": item["path"], "name": name, "new_name": "", "fields": fields, "reason": ""}
+        plans.append(plan)
+        if not fields.get("device") or not fields.get("type"):
+            plan["reason"] = "no device or type"
+            continue
+        if fields.get("key") and not KEY.match(fields["key"]):
+            plan["reason"] = f"key {fields['key']} looks wrong"
+            continue
+        head = prefix(fields, use_bpm)
+        if re.fullmatch(re.escape(head) + r"_\d{3,}\.wav", name, re.IGNORECASE):
+            plan["reason"] = "already named"
+            continue
+        used = taken.setdefault(folder, set())
+        number = next_number(list(used), head)
+        new_name = f"{head}_{number:03d}.wav"
+        used.add(new_name.casefold())
+        plan["new_name"] = new_name
+    return plans
+
+
 def folder_for(scheme: dict, device: str) -> str:
     return scheme["folder"].replace("{device}", device).strip("/")
 

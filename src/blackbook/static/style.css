@@ -931,6 +931,9 @@ label > .cc-badge { margin-top: 2px; }
 .nd-count { color: var(--muted); }
 .nd-dupes { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--err); border-radius: var(--radius); font-size: 12px; }
 .nd-table td { padding: 2px 4px 2px 0; }
+.nd-rename { font-size: 12px; }
+.nd-rename td.warn b { color: var(--warn); }
+.nd-section .nd-rename { display: block; max-height: 260px; overflow: auto; }
 .nd-groupin { width: 90px; }
 
 /* Scrollbar under a zoomed waveform */
