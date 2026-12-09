@@ -27,6 +27,10 @@ class WavInfo:
     data_offset: int
     data_size: int
     cues: list[int] = field(default_factory=list)
+    # First loop of the smpl chunk (start, end) as stored, None without a loop
+    loop: tuple[int, int] | None = None
+    # Root note of the inst chunk, None without one
+    root_note: int | None = None
 
     @property
     def duration(self) -> float:
@@ -52,6 +56,8 @@ def read_info(path: Path) -> WavInfo:
         fmt = None
         data_offset = data_size = None
         cues: list[int] = []
+        loop: tuple[int, int] | None = None
+        root_note: int | None = None
 
         while True:
             chunk_header = fh.read(8)
@@ -74,6 +80,14 @@ def read_info(path: Path) -> WavInfo:
                         if offset + 24 > len(body):
                             break
                         cues.append(struct.unpack_from("<I", body, offset + 20)[0])
+            elif chunk_id == b"smpl":
+                body = fh.read(size)
+                if len(body) >= 60 and struct.unpack_from("<I", body, 28)[0] > 0:
+                    loop = struct.unpack_from("<II", body, 44)
+            elif chunk_id == b"inst":
+                body = fh.read(size)
+                if body:
+                    root_note = body[0]
 
             # Chunks are word aligned
             fh.seek(start + size + (size & 1))
@@ -104,6 +118,8 @@ def read_info(path: Path) -> WavInfo:
         data_offset=data_offset,
         data_size=data_size,
         cues=sorted(cues),
+        loop=loop,
+        root_note=root_note,
     )
 
 

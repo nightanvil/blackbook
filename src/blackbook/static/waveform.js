@@ -239,6 +239,24 @@ class WaveView {
       }
       return;
     }
+    // Select mode with cue markers and a loop: the flags at the top move markers, the handles at the bottom the loop
+    const y = ev.clientY - rect.top;
+    if (this.markers && y <= 14) {
+      const near = this.markers.findIndex((f) => Math.abs(this.xOf(f) - x) <= 6 || (x >= this.xOf(f) && x <= this.xOf(f) + 16));
+      if (near >= 0) {
+        this.selectedMarker = near;
+        this.drag = { kind: "marker", index: near };
+        this.onChange("markers");
+        this.draw();
+        return;
+      }
+    }
+    if (this.loop && y >= rect.height - 14) {
+      const ls = this.xOf(this.loop.start), le = this.xOf(this.loop.end);
+      if (x >= ls - 4 && x <= ls + 14) { this.drag = { kind: "loopStart" }; return; }
+      if (x >= le - 14 && x <= le + 4) { this.drag = { kind: "loopEnd" }; return; }
+    }
+    if (this.markers) this.selectedMarker = null;
     const anchor = this.snapFrame(frame);
     if (ev.shiftKey && this.selection) {
       const keep = Math.abs(frame - this.selection.start) > Math.abs(frame - this.selection.end) ? this.selection.start : this.selection.end;
@@ -294,6 +312,12 @@ class WaveView {
 
   mouseUp() {
     if (!this.drag) return;
+    if (this.mode === "select" && ["marker", "loopStart", "loopEnd"].includes(this.drag.kind)) {
+      this.drag = null;
+      this.draw();
+      this.onChange("edited");
+      return;
+    }
     if (this.drag.kind === "cursor") {
       this.cursor = this.drag.frame;
       this.onChange("click", this.drag.frame);
@@ -533,6 +557,35 @@ const wavePlayer = {
     const tick = () => {
       const played = (this.ctx.currentTime - t0) * view.rate;
       view.playhead = start + (node.loop ? played % length : Math.min(length, played));
+      view.draw();
+      this.raf = requestAnimationFrame(tick);
+    };
+    tick();
+    if (typeof markPlaying === "function") markPlaying();
+  },
+
+  // Plays from start to the loop end, then repeats the loop: the jump back is heard as on a sampler
+  playLoop(view, start, loop) {
+    this.stop();
+    if (!view.frames || !loop) return;
+    this.ctx = audioOut.context();
+    const length = Math.max(1, loop.end - start);
+    const buffer = this.ctx.createBuffer(view.channels.length, length, view.rate);
+    view.channels.forEach((data, c) => buffer.copyToChannel(data.subarray(start, loop.end), c));
+    const node = this.ctx.createBufferSource();
+    node.buffer = buffer;
+    node.loop = true;
+    node.loopStart = (loop.start - start) / view.rate;
+    node.loopEnd = length / view.rate;
+    node.connect(audioOut.master);
+    const t0 = this.ctx.currentTime;
+    node.start();
+    this.node = node;
+    this.view = view;
+    const span = loop.end - loop.start;
+    const tick = () => {
+      const played = (this.ctx.currentTime - t0) * view.rate;
+      view.playhead = played < length ? start + played : loop.start + ((played - length) % span);
       view.draw();
       this.raf = requestAnimationFrame(tick);
     };

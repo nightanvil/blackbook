@@ -1670,12 +1670,30 @@ async function openAudioEditor(source, target) {
   // A fresh canvas per session drops the handlers of the previous editor view
   const fresh = canvas.cloneNode(false);
   canvas.replaceWith(fresh);
-  const v = new WaveView(fresh, { mode: "select", snap: () => state.snapZero, onChange: () => status() });
+  const v = new WaveView(fresh, {
+    mode: "select",
+    snap: () => state.snapZero,
+    onChange: (what) => { if (what === "edited") commitMarks(v.markers, v.loop); else status(); },
+  });
+  // Cue markers and loop of the session; the view moves copies, the server keeps them per undo step
+  const showMarks = () => {
+    v.markers = [...session.markers];
+    v.loop = session.loop ? { start: session.loop[0], end: session.loop[1] } : null;
+    if (v.selectedMarker != null && v.selectedMarker >= v.markers.length) v.selectedMarker = null;
+    v.draw();
+    status();
+  };
+  const commitMarks = async (markers, loop) => {
+    try {
+      session = await api("POST", `/api/audio-edit/${session.id}/markers`, { markers, loop: loop ? [loop.start, loop.end] : null });
+    } catch (err) { toast(err.message, true); }
+    showMarks();
+  };
 
   const reload = async () => {
     const response = await fetch(`/api/audio-edit/${session.id}/pcm`);
     v.setAudio(deinterleave(await response.arrayBuffer(), session.channels), session.sample_rate);
-    status();
+    showMarks();
     analyzeTempo();
   };
   // Tempo of the audio as it is in the editor; the grid follows the chosen candidate
@@ -1728,6 +1746,10 @@ async function openAudioEditor(source, target) {
       ? `Selection ${s.start} to ${s.end} (${s.end - s.start} frames, ${fmtTime(s.end - s.start, rate)})  ·  file ${v.frames} frames, ${fmtTime(v.frames, rate)}`
       : `No selection, operations apply to the whole sample  ·  file ${v.frames} frames, ${fmtTime(v.frames, rate)}`;
     document.getElementById("ae-status").textContent += session.peak_db == null ? "  ·  silent" : `  ·  peak ${session.peak_db.toFixed(1)} dBFS`;
+    const marks = v.markers || [];
+    document.getElementById("ae-status").textContent += `  ·  ${marks.length} marker${marks.length === 1 ? "" : "s"}`
+      + (v.loop ? `  ·  loop ${v.loop.start} to ${v.loop.end}` : "");
+    loopButtons.forEach((b) => { b.disabled = !v.loop; });
     undoBtn.disabled = !session.can_undo;
     redoBtn.disabled = !session.can_redo;
   };
@@ -1748,6 +1770,32 @@ async function openAudioEditor(source, target) {
     if (kind === "trim") { v.selection = null; v.cursor = null; }
     await reload();
   };
+  const addMarker = () => {
+    const at = v.selection ? v.selection.start : v.cursor;
+    if (at == null) { toast("Click in the wave to set the cursor first", true); return; }
+    if (v.markers.includes(at)) return;
+    if (v.markers.length >= 128) { toast("At most 128 markers, as many as a Slicer has slices", true); return; }
+    commitMarks([...v.markers, at], v.loop);
+  };
+  const deleteMarkers = () => {
+    const s = v.selection;
+    let keep;
+    if (v.selectedMarker != null) keep = v.markers.filter((_, i) => i !== v.selectedMarker);
+    else if (s) keep = v.markers.filter((f) => f < s.start || f >= s.end);
+    else { toast("Click a marker flag or select a range with markers first", true); return; }
+    v.selectedMarker = null;
+    commitMarks(keep, v.loop);
+  };
+  const setLoop = () => {
+    if (!v.selection) { toast("Select the part to loop first", true); return; }
+    commitMarks(v.markers, { ...v.selection });
+  };
+  const playLoop = () => {
+    if (wavePlayer.playing) return wavePlayer.stop();
+    if (!v.loop) return;
+    // About a second before the loop end, so the jump back comes soon
+    wavePlayer.playLoop(v, Math.max(v.loop.start, v.loop.end - session.sample_rate), v.loop);
+  };
   const history = async (which) => {
     session = await api("POST", `/api/audio-edit/${session.id}/${which}`);
     v.selection = null;
@@ -1764,6 +1812,12 @@ async function openAudioEditor(source, target) {
   const gainInput = el("input", { type: "number", value: 3, step: 0.5, title: "dB" });
   const normInput = el("input", { type: "number", value: -0.3, step: 0.1, max: 0, title: "Peak level in dBFS for Normalize and Auto gain" });
   const trimInput = el("input", { type: "number", value: -60, step: 1, max: -20, min: -96, title: "Level in dBFS below which the start and the end count as silence" });
+  const fadeInput = el("input", { type: "number", value: 10, step: 1, min: 1, max: 2000, title: "Length of the loop crossfade in ms" });
+  const loopButtons = [
+    el("button", { class: "small", title: "Play from shortly before the loop end, then repeat the loop, to hear the jump back", onclick: playLoop }, "▶ Loop"),
+    el("button", { class: "small", title: "Blend the end of the loop into the audio before the loop start, so the jump back does not click. Changes the audio before the loop end", onclick: () => run("loop_crossfade", Number(fadeInput.value)) }, "Crossfade"),
+    el("button", { class: "small", title: "Remove the loop from the file", onclick: () => commitMarks(v.markers, null) }, "Clear loop"),
+  ];
   const undoBtn = el("button", { class: "small", title: "Undo (Ctrl+Z)", onclick: () => history("undo") }, "Undo");
   const redoBtn = el("button", { class: "small", title: "Redo (Ctrl+Shift+Z)", onclick: () => history("redo") }, "Redo");
   const btn = (label, title, fn) => el("button", { class: "small", title, onclick: fn }, label);
@@ -1788,6 +1842,13 @@ async function openAudioEditor(source, target) {
       btn("Normalize", "Raise the loudest peak of the selection to the given level", () => run("normalize", Number(normInput.value))),
       btn("Auto gain", "Whole sample, ignores the selection: the loudest peak goes to the given level, as loud as it gets without clipping", () => auto("gain", Number(normInput.value))),
       normInput, el("span", { class: "muted" }, "dBFS")),
+    el("div", { class: "grp" },
+      btn("Add marker", "Cue marker at the cursor or at the start of the selection (M). A Slicer or Shredder takes them with From WAV markers", addMarker),
+      btn("Delete marker", "Delete the marker whose flag was clicked, or every marker in the selection", deleteMarkers),
+      btn("Clear markers", "Remove all cue markers", () => commitMarks([], v.loop))),
+    el("div", { class: "grp" },
+      btn("Loop = selection", "The selection becomes the loop of the file (smpl chunk)", setLoop),
+      ...loopButtons, fadeInput, el("span", { class: "muted" }, "ms")),
     el("div", { class: "grp" }, undoBtn, redoBtn));
 
   const title = document.getElementById("ae-title");
@@ -1809,7 +1870,9 @@ async function openAudioEditor(source, target) {
   const keys = (ev) => {
     if (ev.target.tagName === "INPUT") return;
     if (ev.key === " ") { ev.preventDefault(); playToggle(); }
+    else if ((ev.key === "Delete" || ev.key === "Backspace") && !v.selection && v.selectedMarker != null) { ev.preventDefault(); deleteMarkers(); }
     else if (ev.key === "Delete" || ev.key === "Backspace") { ev.preventDefault(); run("delete", 0, true); }
+    else if (ev.key.toLowerCase() === "m" && !ev.ctrlKey && !ev.metaKey) { ev.preventDefault(); addMarker(); }
     else if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") { ev.preventDefault(); history(ev.shiftKey ? "redo" : "undo"); }
     else if (ev.key === "+") v.zoom(0.5);
     else if (ev.key === "-") v.zoom(2);
@@ -1831,8 +1894,9 @@ async function openAudioEditor(source, target) {
         const saved = await api("POST", `/api/audio-edit/${session.id}/save`);
         const current = target.zone || state.pads[target.slot];
         if (current && target.zone) {
-          // A zone keeps its key and velocity ranges, window and loop start over with the new file
-          Object.assign(current, { source: saved.source, start: null, length: null, loop_start: null, loop_end: null, frames: saved.frames });
+          // A zone keeps its key and velocity ranges; the window starts over, the loop comes from the editor
+          const loop = session.loop;
+          Object.assign(current, { source: saved.source, start: null, length: null, loop_start: loop ? loop[0] : null, loop_end: loop ? loop[1] : null, frames: saved.frames });
         } else if (current) {
           Object.assign(current, { source: saved.source, filename: null, start: null, length: null, frames: saved.frames });
         }

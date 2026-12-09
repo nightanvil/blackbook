@@ -289,3 +289,92 @@ def test_auto_and_tempo_api(card: Path, tmp_path: Path, monkeypatch) -> None:
         assert client.post(f"/api/audio-edit/{sid}/auto", json={"kind": "nope"}).status_code == 400
         tempo = client.get(f"/api/audio-edit/{sid}/bpm").json()
         assert "uncertain" in tempo and "alternatives" in tempo
+
+
+def smpl_loops(path: Path) -> list[tuple[int, int]]:
+    import struct
+
+    raw = path.read_bytes()
+    i = raw.find(b"smpl")
+    if i < 0:
+        return []
+    count = struct.unpack_from("<I", raw, i + 8 + 28)[0]
+    return [struct.unpack_from("<II", raw, i + 8 + 36 + k * 24 + 8) for k in range(count)]
+
+
+def test_markers_and_loop_are_undo_steps_and_follow_edits(tmp_path: Path) -> None:
+    src = make_wav(tmp_path / "a.wav", frames=4000, cues=[1000, 3000])
+    editor = audioedit.Editor()
+    session = editor.open(src, "card:a.wav")
+    assert session.markers == [1000, 3000] and session.loop is None
+    editor.set_markers(session, [3000, 500, 1000], (2000, 3500))
+    assert session.markers == [500, 1000, 3000] and session.loop == (2000, 3500)
+    editor.apply(session, "delete", 0, 800)
+    assert session.markers == [0, 200, 2200] and session.loop == (1200, 2700)
+    editor.undo(session)
+    assert session.markers == [500, 1000, 3000]
+    editor.undo(session)
+    assert session.markers == [1000, 3000] and session.loop is None
+    with pytest.raises(audioedit.EditError):
+        editor.set_markers(session, [4000], None)
+
+
+def test_loop_crossfade_blends_the_end_into_the_audio_before_the_start(tmp_path: Path) -> None:
+    src = make_wav(tmp_path / "a.wav", frames=4410)
+    editor = audioedit.Editor()
+    session = editor.open(src, "card:a.wav")
+    with pytest.raises(audioedit.EditError, match="set a loop"):
+        editor.apply(session, "loop_crossfade", 0, 1, 10)
+    editor.set_markers(session, [], (0, 3000))
+    with pytest.raises(audioedit.EditError, match="before the loop start"):
+        editor.apply(session, "loop_crossfade", 0, 1, 10)
+    editor.set_markers(session, [], (1000, 3000))
+    before = session.data.copy()
+    editor.apply(session, "loop_crossfade", 0, 1, 10)  # 441 frames
+    after = session.data
+    assert np.array_equal(after[:3000 - 441], before[:3000 - 441]) and np.array_equal(after[3000:], before[3000:])
+    assert after[3000 - 441, 0] == pytest.approx(before[3000 - 441, 0])
+    # The last frame of the loop is nearly the frame before the loop start, so the jump back is smooth
+    assert after[2999, 0] == pytest.approx(before[999, 0], abs=0.01)
+
+
+def test_markers_and_loop_are_written_into_the_wav(card: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
+    user = card / "UserPatches" / "OneShots" / "Mine"
+    make_wav(user / "Hit.wav", frames=2000, cues=[1500])
+    app = create_app(card, [], tmp_path / "copies", inbox_dir=tmp_path / "inbox")
+    with TestClient(app) as client:
+        sid = client.post("/api/audio-edit/open", json={"source": "card:UserPatches/OneShots/Mine/Hit.wav"}).json()["id"]
+        state = client.post(f"/api/audio-edit/{sid}/markers", json={"markers": [100, 900], "loop": [400, 1800]}).json()
+        assert state["markers"] == [100, 900] and state["loop"] == [400, 1800] and state["changed"]
+        assert client.post(f"/api/audio-edit/{sid}/markers", json={"markers": [], "loop": [5]}).status_code == 400
+        new = client.post(f"/api/audio-edit/{sid}/write", json={"mode": "new"}).json()
+        sid = client.post("/api/audio-edit/open", json={"source": "card:UserPatches/OneShots/Mine/Hit.wav"}).json()["id"]
+        client.post(f"/api/audio-edit/{sid}/markers", json={"markers": [], "loop": None})
+        client.post(f"/api/audio-edit/{sid}/write", json={"mode": "overwrite"})
+    edited = card / new["path"]
+    info = read_info(edited)
+    assert info.cues == [100, 900] and info.loop == (400, 1800)
+    assert smpl_loops(edited) == [(400, 1800)]
+    raw = edited.read_bytes()
+    assert raw[raw.find(b"cue ") + 20:raw.find(b"cue ") + 24] == b"data"
+    original = read_info(user / "Hit.wav")
+    assert original.cues == [] and original.loop is None and b"cue " not in (user / "Hit.wav").read_bytes()
+
+
+def test_existing_smpl_keeps_its_header_and_gets_the_loop(tmp_path: Path) -> None:
+    import struct
+
+    src = make_wav(tmp_path / "a.wav", frames=3000)
+    raw = src.read_bytes()
+    smpl = struct.pack("<9I", 0, 0, 22675, 48, 0, 0, 0, 0, 0)
+    raw += b"smpl" + struct.pack("<I", len(smpl)) + smpl
+    src.write_bytes(raw[:4] + struct.pack("<I", len(raw) - 8) + raw[8:])
+    editor = audioedit.Editor()
+    session = editor.open(src, "x")
+    editor.set_markers(session, [], (100, 2000))
+    audioedit.rewrite_wav(src, session)
+    out = src.read_bytes()
+    i = out.find(b"smpl")
+    assert struct.unpack_from("<I", out, i + 8 + 12)[0] == 48
+    assert smpl_loops(src) == [(100, 2000)] and out.count(b"smpl") == 1

@@ -26,6 +26,8 @@ TRIM_FADE_SECONDS = 0.005
 AUTO_GAIN_DB = -0.3
 
 OPS = ("crop", "delete", "silence", "fade_in", "fade_out", "gain", "normalize", "reverse")
+# Loop crossfade: longest blend in seconds
+MAX_CROSSFADE_SECONDS = 2.0
 
 
 class EditError(Exception):
@@ -43,6 +45,10 @@ class Session:
     history: list[np.ndarray] = field(default_factory=list)
     # Per history entry the operations from the opened file to that version, for mapping frame positions
     chains: list[list[tuple[str, int, int]]] = field(default_factory=list)
+    # Per history entry the cue markers (frames, sorted) and the loop (start, end) or None
+    marks: list[list[int]] = field(default_factory=list)
+    loops: list[tuple[int, int] | None] = field(default_factory=list)
+    root_note: int = 60
     position: int = 0
 
     @property
@@ -52,6 +58,14 @@ class Session:
     @property
     def ops(self) -> list[tuple[str, int, int]]:
         return self.chains[self.position]
+
+    @property
+    def markers(self) -> list[int]:
+        return self.marks[self.position]
+
+    @property
+    def loop(self) -> tuple[int, int] | None:
+        return self.loops[self.position]
 
     def map_position(self, frame: int) -> int:
         return map_position(self.ops, frame)
@@ -70,6 +84,8 @@ class Session:
             "can_redo": self.position < len(self.history) - 1,
             "changed": self.position > 0,
             "peak_db": peak_db(self.data),
+            "markers": list(self.markers),
+            "loop": list(self.loop) if self.loop else None,
         }
 
 
@@ -85,7 +101,13 @@ class Editor:
             raise EditError(str(exc)) from exc
         if info.format_tag not in (FORMAT_PCM, FORMAT_FLOAT) or (not info.is_float and info.bits not in (16, 24, 32)):
             raise EditError(f"{path.name}: {info.describe()} cannot be edited, supported are 16, 24 and 32 bit")
-        session = Session(uuid.uuid4().hex, source, path.name, rate, info.bits, info.is_float, [data.copy()], [[]])
+        frames = len(data)
+        markers = sorted({c for c in info.cues if 0 <= c < frames})
+        loop = info.loop if info.loop and 0 <= info.loop[0] < info.loop[1] <= frames else None
+        session = Session(
+            uuid.uuid4().hex, source, path.name, rate, info.bits, info.is_float, [data.copy()], [[]],
+            [markers], [loop], info.root_note if info.root_note is not None else 60,
+        )
         self.sessions[session.id] = session
         while len(self.sessions) > MAX_SESSIONS:
             self.sessions.popitem(last=False)
@@ -102,7 +124,38 @@ class Editor:
         self.sessions.pop(session_id, None)
 
     def apply(self, session: Session, op: str, start: int, end: int, value: float = 0.0) -> None:
+        if op == "loop_crossfade":
+            self.loop_crossfade(session, value)
+            return
         self.push(session, apply_op(session.data, op, start, end, value), [(op, start, end)])
+
+    def set_markers(self, session: Session, markers: list[int], loop: tuple[int, int] | None) -> None:
+        """Cue markers and loop as one undo step; the audio stays as it is."""
+        frames = len(session.data)
+        if any(not 0 <= m < frames for m in markers):
+            raise EditError(f"markers must lie between 0 and {frames - 1}")
+        if loop is not None and not 0 <= loop[0] < loop[1] <= frames:
+            raise EditError(f"invalid loop {loop[0]} to {loop[1]} of {frames} frames")
+        self.push(session, session.data, [], sorted(set(markers)), tuple(loop) if loop else None)
+
+    def loop_crossfade(self, session: Session, milliseconds: float) -> None:
+        """Blend the end of the loop into the audio before its start, so the jump back does not click."""
+        if session.loop is None:
+            raise EditError("set a loop first")
+        start, end = session.loop
+        length = min(
+            round(min(milliseconds, MAX_CROSSFADE_SECONDS * 1000) * session.sample_rate / 1000),
+            start,
+            end - start,
+        )
+        if length < 1:
+            raise EditError("a crossfade needs audio before the loop start: move the loop start away from the beginning")
+        result = session.data.copy()
+        ramp = np.linspace(0.0, 1.0, length, endpoint=False, dtype=np.float64)[:, None]
+        tail = result[end - length:end].astype(np.float64)
+        before = session.data[start - length:start].astype(np.float64)
+        result[end - length:end] = (tail * (1.0 - ramp) + before * ramp).astype(np.float32)
+        self.push(session, result, [])
 
     def auto_trim(self, session: Session, threshold_db: float = TRIM_THRESHOLD_DB) -> tuple[int, int]:
         """Cut the silence at both ends as one undo step; returns the kept range of the previous version."""
@@ -117,15 +170,33 @@ class Editor:
         frames = len(session.data)
         self.push(session, apply_op(session.data, "normalize", 0, frames, target_db), [("normalize", 0, frames)])
 
-    def push(self, session: Session, result: np.ndarray, ops: list[tuple[str, int, int]]) -> None:
+    def push(
+        self,
+        session: Session,
+        result: np.ndarray,
+        ops: list[tuple[str, int, int]],
+        markers: list[int] | None = None,
+        loop: tuple[int, int] | None | bool = False,
+    ) -> None:
+        """New history entry; markers and loop follow the operations unless given (loop=False: follow)."""
         chain = session.chains[session.position] + ops
-        del session.history[session.position + 1:]
-        del session.chains[session.position + 1:]
+        frames = len(result)
+        if markers is None:
+            markers = sorted({min(map_position(ops, m), frames - 1) for m in session.markers}) if frames else []
+        if loop is False:
+            loop = session.loop
+            if loop is not None and ops:
+                start, end = map_position(ops, loop[0]), min(map_position(ops, loop[1]), frames)
+                loop = (start, end) if start < end else None
+        for stack in (session.history, session.chains, session.marks, session.loops):
+            del stack[session.position + 1:]
         session.history.append(result)
         session.chains.append(chain)
+        session.marks.append(markers)
+        session.loops.append(loop)
         if len(session.history) > MAX_HISTORY:
-            session.history.pop(0)
-            session.chains.pop(0)
+            for stack in (session.history, session.chains, session.marks, session.loops):
+                stack.pop(0)
         session.position = len(session.history) - 1
 
     def undo(self, session: Session) -> None:
@@ -281,53 +352,103 @@ def wav_payload(data: np.ndarray, bits: int, is_float: bool) -> tuple[int, bytes
     raise EditError(f"unsupported PCM width {bits}")
 
 
-def rewrite_wav(path: Path, session: Session) -> None:
-    """Replace the audio of an existing WAV in place.
+def cue_chunk(markers: list[int], first_id: int = 0) -> bytes:
+    """cue chunk body in the layout of the device: id, position, 'data', 0, 0, position."""
+    body = struct.pack("<I", len(markers))
+    for i, frame in enumerate(markers):
+        body += struct.pack("<II4sIII", first_id + i, frame, b"data", 0, 0, frame)
+    return body
 
-    All chunks except the audio stay byte-identical and in their order. Positions in cue and smpl
-    chunks follow the edit, so markers and loops stay on the same sound.
+
+def smpl_chunk(sample_rate: int, root_note: int, loop: tuple[int, int]) -> bytes:
+    """smpl chunk body with one forward loop."""
+    period = round(1_000_000_000 / sample_rate) if sample_rate else 0
+    header = struct.pack("<9I", 0, 0, period, root_note, 0, 0, 0, 1, 0)
+    return header + struct.pack("<6I", 0, 0, loop[0], loop[1], 0, 0)
+
+
+def with_loop(body: bytes, loop: tuple[int, int] | None, map_frame) -> bytes:
+    """Existing smpl body with its first loop set to loop (or removed); further loops follow the edit."""
+    body = bytearray(body)
+    count = struct.unpack_from("<I", body, 28)[0]
+    loops = []
+    for i in range(count):
+        offset = 36 + i * 24
+        if offset + 24 > len(body):
+            break
+        loops.append(bytearray(body[offset:offset + 24]))
+    tail = bytes(body[36 + len(loops) * 24:])
+    for record in loops[1:]:
+        for field_offset in (8, 12):
+            struct.pack_into("<I", record, field_offset, map_frame(struct.unpack_from("<I", record, field_offset)[0]))
+    if loop is None:
+        loops = loops[1:]
+    elif loops:
+        struct.pack_into("<II", loops[0], 8, loop[0], loop[1])
+    else:
+        loops = [bytearray(struct.pack("<6I", 0, 0, loop[0], loop[1], 0, 0))]
+    struct.pack_into("<I", body, 28, len(loops))
+    return bytes(body[:36]) + b"".join(bytes(r) for r in loops) + tail
+
+
+def rewrite_wav(path: Path, session: Session, target: Path | None = None) -> None:
+    """Write the session over path, or to target with the chunks of path.
+
+    All chunks except the audio, the cue markers and the loop stay byte-identical and in their order.
+    The cue chunk holds the markers of the session, the first loop of the smpl chunk its loop; both are
+    added at the end when the file had none.
     """
     original = path.read_bytes()
     if original[:4] != b"RIFF" or original[8:12] != b"WAVE":
         raise EditError(f"{path.name} is not a RIFF/WAVE file")
     _tag, payload = wav_payload(session.data, session.bits, session.is_float)
     frames = len(session.data)
+
+    def map_frame(frame: int) -> int:
+        return min(session.map_position(frame), frames)
+
     out = bytearray()
     pos = 12
+    seen_cue = seen_smpl = False
     while pos + 8 <= len(original):
         chunk_id, size = struct.unpack_from("<4sI", original, pos)
         body = original[pos + 8:pos + 8 + size]
+        pos += 8 + size + (size & 1)
         if chunk_id == b"data":
             body = payload
         elif chunk_id == b"cue " and len(body) >= 4:
-            body = bytearray(body)
-            count = struct.unpack_from("<I", body, 0)[0]
-            for i in range(count):
-                offset = 4 + i * 24
-                if offset + 24 > len(body):
-                    break
-                for field_offset in (4, 20):
-                    old = struct.unpack_from("<I", body, offset + field_offset)[0]
-                    struct.pack_into("<I", body, offset + field_offset, min(session.map_position(old), frames))
-            body = bytes(body)
+            seen_cue = True
+            if not session.markers:
+                continue
+            first_id = struct.unpack_from("<I", body, 4)[0] if len(body) >= 28 else 0
+            body = cue_chunk(session.markers, min(first_id, 1))
         elif chunk_id == b"smpl" and len(body) >= 36:
-            body = bytearray(body)
-            count = struct.unpack_from("<I", body, 28)[0]
-            for i in range(count):
-                offset = 36 + i * 24
-                if offset + 24 > len(body):
-                    break
-                for field_offset in (8, 12):
-                    old = struct.unpack_from("<I", body, offset + field_offset)[0]
-                    struct.pack_into("<I", body, offset + field_offset, min(session.map_position(old), frames))
-            body = bytes(body)
+            seen_smpl = True
+            body = with_loop(body, session.loop, map_frame)
         out += chunk_id + struct.pack("<I", len(body)) + body
         if len(body) & 1:
             out += b"\x00"
-        pos += 8 + size + (size & 1)
-    tmp = path.with_name(path.name + ".blackbook-tmp")
+    extra = []
+    if session.markers and not seen_cue:
+        extra.append((b"cue ", cue_chunk(session.markers)))
+    if session.loop and not seen_smpl:
+        extra.append((b"smpl", smpl_chunk(session.sample_rate, session.root_note, session.loop)))
+    for chunk_id, body in extra:
+        out += chunk_id + struct.pack("<I", len(body)) + body
+    target = target or path
+    tmp = target.with_name(target.name + ".blackbook-tmp")
     tmp.write_bytes(b"RIFF" + struct.pack("<I", 4 + len(out)) + b"WAVE" + bytes(out))
-    tmp.replace(path)
+    tmp.replace(target)
+
+
+def save_session(target: Path, session: Session, original: Path | None) -> None:
+    """Write the session as a new file; chunks of the original (tempo, root note, others) come along."""
+    if original is not None and original.is_file():
+        rewrite_wav(original, session, target)
+        return
+    write_wav(target, session.data, session.sample_rate, session.bits, session.is_float)
+    if session.markers or session.loop:
+        rewrite_wav(target, session)
 
 
 def free_name(folder: Path, stem: str, suffix: str = ".wav") -> Path:

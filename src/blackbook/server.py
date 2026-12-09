@@ -325,6 +325,11 @@ class EditOpIn(BaseModel):
     value: float = 0.0
 
 
+class EditMarkersIn(BaseModel):
+    markers: list[int] = []
+    loop: list[int] | None = None
+
+
 class EditAutoIn(BaseModel):
     kind: str
     value: float | None = None
@@ -970,6 +975,18 @@ def create_app(
             raise HTTPException(400, str(exc)) from exc
         return session.state()
 
+    @app.post("/api/audio-edit/{session_id}/markers")
+    def audio_edit_markers(session_id: str, body: EditMarkersIn) -> dict:
+        """Cue markers and loop of the edit as one undo step, written into the WAV on save."""
+        session = edit_session(session_id)
+        if body.loop is not None and len(body.loop) != 2:
+            raise HTTPException(400, "loop needs a start and an end")
+        try:
+            editor.set_markers(session, body.markers, tuple(body.loop) if body.loop else None)
+        except audioedit.EditError as exc:
+            raise HTTPException(400, str(exc)) from exc
+        return session.state()
+
     @app.post("/api/audio-edit/{session_id}/auto")
     def audio_edit_auto(session_id: str, body: EditAutoIn) -> dict:
         """Auto trim (silence at both ends) or auto gain (loudest peak to a level) as one undo step."""
@@ -1015,7 +1032,11 @@ def create_app(
             stem += "_edit"
         target = audioedit.free_name(folder, stem)
         try:
-            audioedit.write_wav(target, session.data, session.sample_rate, session.bits, session.is_float)
+            original = sources.resolve(session.source)
+        except HTTPException:
+            original = None
+        try:
+            audioedit.save_session(target, session, original)
         except (audioedit.EditError, OSError) as exc:
             raise HTTPException(400, str(exc)) from exc
         editor.close(session_id)
@@ -1092,7 +1113,7 @@ def create_app(
             snapshots.before_write(what)
             target.parent.mkdir(parents=True, exist_ok=True)
             try:
-                audioedit.write_wav(target, session.data, session.sample_rate, session.bits, session.is_float)
+                audioedit.save_session(target, session, path)
             except (audioedit.EditError, OSError) as exc:
                 raise HTTPException(400, str(exc)) from exc
             backup.record_created(target)
