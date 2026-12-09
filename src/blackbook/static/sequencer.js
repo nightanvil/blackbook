@@ -216,7 +216,8 @@ const TRACK_KINDS = { samtrack: "oneshot", looptrack: "loop", granslicertrack: "
 
 function trackKind(track) { return TRACK_KINDS[track.type] || "oneshot"; }
 
-function hasPads(track) { return !!track && track.type in TRACK_KINDS; }
+// An unloaded track has no patch any more: nothing to edit until the project is saved or the unload undone
+function hasPads(track) { return !!track && !track.unloaded && track.type in TRACK_KINDS; }
 
 function padKey(pads, kind) {
   const defaults = Object.fromEntries((state.padParamsByType[kind] || []).map((p) => [p.key, p.default]));
@@ -423,6 +424,8 @@ function renderProjectBody() {
 // ---------- master FX and mixer of the project ----------
 
 function projectFxChanged(final) {
+  // Sounding loops pick up delay, reverb and mixer at once
+  fxRefreshVoices();
   if (final) { historyPush(); renderProjectHead(); renderProjectTabs(); }
 }
 
@@ -1134,7 +1137,8 @@ function renderSequencer() {
   const editable = seqEditable(track);
   const settings = seqSettings(seq, editable);
   const body = editable ? stepGrid(track, seq) : el("p", { class: "muted" },
-    seq ? `${seq.events.length} notes. Editing sequences of ${TRACK_LABELS[track.type] || track.type} tracks is not supported yet, only one-shot and Shredder tracks.` : "Empty slot.");
+    track.unloaded ? "The track is unloaded. Its sequences go with Save to card; undo brings the track back."
+      : seq ? `${seq.events.length} notes. Sequences of ${TRACK_LABELS[track.type] || track.type} tracks cannot be edited here.` : "Empty slot.");
   wrap.style.setProperty("--track", TRACK_COLORS[track.position] || "var(--accent)");
   wrap.style.setProperty("--track-ink", TRACK_INK[track.position] || "var(--accent-ink)");
   fill(wrap,
@@ -1209,7 +1213,7 @@ const SLICE_BASE_NOTE = 36;
 const BLACK_KEYS = new Set([1, 3, 6, 8, 10]);
 
 function isPiano(track) { return !!track && PIANO_TRACKS.has(track.type); }
-function seqEditable(track) { return !!track && (track.type === "samtrack" || isPiano(track)); }
+function seqEditable(track) { return !!track && !track.unloaded && (track.type === "samtrack" || isPiano(track)); }
 // Tracks the player can play: sequences of one-shot and pitched tracks, loop groups of loop tracks
 function seqPlayable(track) { return !!track && !track.unloaded && (seqEditable(track) || track.type === "looptrack"); }
 
@@ -1496,7 +1500,8 @@ function laneChan(seq) {
     const pad = multisampleOfTrack(track);
     return pad && pad.zones.length ? pad.zones[0].root : 60;
   }
-  return isPiano(track) ? SLICE_BASE_NOTE : 8;
+  // Pad 1 (top left) is celldisppos 0
+  return isPiano(track) ? SLICE_BASE_NOTE : 0;
 }
 
 // Velocity of the notes of one pad as bars under the grid; drag to draw
@@ -1982,8 +1987,25 @@ function openEuclid(chan) {
     velocity: remembered ? remembered.velocity : (existing[0] ? (existing[0].velocity ?? 100) : 100),
     touched: false,
     before: existing.map((e) => ({ ...e })),
+    undo: undoMark(seq),
   };
   renderSequencer();
+}
+
+// Undo position, dirty flags of the project and the sequence before a panel that previews its changes
+function undoMark(seq) {
+  return { pos: proj.history ? proj.histPos : null, dirty: proj.dirty, changed: !!seq.changed };
+}
+
+// Cancel of such a panel: the steps it added leave the undo history, the flags are as before
+function undoBack(seq, mark) {
+  if (mark.pos != null && proj.history) {
+    proj.history.splice(mark.pos + 1);
+    proj.histPos = mark.pos;
+  }
+  proj.dirty = mark.dirty;
+  seq.changed = mark.changed;
+  renderProjectHead();
 }
 
 function applyEuclid() {
@@ -2008,6 +2030,7 @@ function closeEuclid(keep) {
   if (!keep && eu) {
     const seq = currentSeq(true);
     seq.events = seq.events.filter((e) => !inRow(e, eu.chan, gridSteps(seq))).concat(eu.before);
+    undoBack(seq, eu.undo);
   }
   proj.euclid = null;
   renderSequencer();
@@ -2072,7 +2095,7 @@ function openHumanize(chan) {
   if (proj.human && proj.human.chan === chan) { proj.human = null; renderSequencer(); return; }
   const seq = currentSeq(true);
   selectOnly(null);
-  proj.human = { chan, before: seq.events.filter((e) => inRow(e, chan, gridSteps(seq))).map((e) => ({ ...e, extra: { ...e.extra } })), touched: false };
+  proj.human = { chan, before: seq.events.filter((e) => inRow(e, chan, gridSteps(seq))).map((e) => ({ ...e, extra: { ...e.extra } })), touched: false, undo: undoMark(seq) };
   renderSequencer();
 }
 
@@ -2093,6 +2116,7 @@ function closeHumanize(keep) {
   if (h && !keep && h.touched) {
     const seq = currentSeq(true);
     seq.events = seq.events.filter((e) => !inRow(e, h.chan, gridSteps(seq))).concat(h.before);
+    undoBack(seq, h.undo);
     renderSequencer();
   }
   proj.human = null;
@@ -2640,7 +2664,8 @@ const seqPlayer = {
     node.loop = (p.loopmode ?? 1) === 1 && (p.samtrigtype ?? 2) !== 0;
     node.playbackRate.value = Math.pow(2, (p.pitch || 0) / 1000 / 12);
     const live = () => (track.padState && track.padState[pad.slot] ? track.padState[pad.slot].params : null);
-    const fx = fxEngine.connectVoice(ctx, node, p, 1, projectFxContext(track), at, live);
+    // Loops sound for long: they follow the master FX and the mixer as well as their pad
+    const fx = fxEngine.connectVoice(ctx, node, p, 1, { ...projectFxContext(track), live: () => projectFxContext(track) }, at, live);
     node.onended = () => {
       fx.dispose();
       const entry = lane.running && lane.running.get(pad.slot);

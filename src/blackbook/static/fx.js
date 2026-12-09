@@ -397,6 +397,8 @@ const fxEngine = {
   enabled: true,
   bus: null,
   key: null,
+  // Inputs of the sends that outlive a rebuild of the bus, so sounding voices keep their sends
+  entry: null,
   impulses: new Map(),
 
   impulse(ctx, reverb) {
@@ -408,12 +410,19 @@ const fxEngine = {
     return this.impulses.get(key);
   },
 
-  // One bus per FX setting and master level; another setting rebuilds it and cuts the tails of the old one
+  entryFor(ctx) {
+    if (!this.entry || this.entry.ctx !== ctx) this.entry = { ctx, delayIn: ctx.createGain(), reverbIn: ctx.createGain() };
+    return this.entry;
+  },
+
+  // One bus per FX setting and master level; another setting rebuilds it and cuts the tails of the old
+  // one. Voices send into the lasting inputs of entryFor, which move over to the new bus.
   busFor(ctx, fx, tempo, main) {
     const delay = { ...FX_DEFAULTS.delay, ...((fx && fx.delay) || {}) };
     const reverb = { ...FX_DEFAULTS.reverb, ...((fx && fx.reverb) || {}) };
     const seconds = fxDelaySeconds(delay, tempo);
     const key = JSON.stringify([delay, reverb, seconds, main || 0]);
+    const entry = this.entryFor(ctx);
     if (this.bus && this.key === key) return this.bus;
     this.silence();
     const out = fxStereoGain(ctx, fxLevel(main));
@@ -484,7 +493,9 @@ const fxEngine = {
     convolver.buffer = this.impulse(ctx, reverb);
     reverbIn.connect(preDelay).connect(convolver).connect(out);
 
-    this.bus = { out, delayIn, reverbIn };
+    entry.delayIn.connect(delayIn);
+    entry.reverbIn.connect(reverbIn);
+    this.bus = { out, delayIn: entry.delayIn, reverbIn: entry.reverbIn };
     this.key = key;
     return this.bus;
   },
@@ -493,6 +504,9 @@ const fxEngine = {
   silence() {
     if (!this.bus) return;
     try { this.bus.out.disconnect(); } catch (_) { /* already disconnected */ }
+    if (this.entry) {
+      for (const node of [this.entry.delayIn, this.entry.reverbIn]) { try { node.disconnect(); } catch (_) { /* already apart */ } }
+    }
     this.bus = null;
     this.key = null;
   },
@@ -512,7 +526,9 @@ const fxEngine = {
   // type, overdrive on or off, or of the envelope builds a new chain and crossfades to it.
   connectVoice(ctx, node, params, velocityGain, ctxInfo, when, live) {
     const info = ctxInfo || {};
-    const mix = info.mix || {};
+    // info.live: a function returning the current context; mixer, master level and FX then follow edits too
+    let mix = info.mix || {};
+    let main = info.main;
     const start = Math.max(ctx.currentTime, when || 0);
     const envelopeOf = (p) => JSON.stringify([p.envattack, p.envdecay, p.envsus]);
     const shapeOf = (p) => `${fxPadChainShape(p)}|${envelopeOf(p)}`;
@@ -525,9 +541,9 @@ const fxEngine = {
       const padPan = fxPanner(ctx, p.panpos, Boolean(live));
       const trackGain = ctx.createGain();
       trackGain.gain.value = fxLevel(mix.trkgain);
-      const trackPan = fxPanner(ctx, mix.trkpan);
+      const trackPan = fxPanner(ctx, mix.trkpan, Boolean(info.live));
       const mainGain = ctx.createGain();
-      mainGain.gain.value = fxLevel(info.main);
+      mainGain.gain.value = fxLevel(main);
       if (fadeIn) {
         chain.input.gain.setValueAtTime(0, from);
         chain.input.gain.linearRampToValueAtTime(1, from + FX_CROSSFADE_SECONDS);
@@ -542,7 +558,7 @@ const fxEngine = {
         const send = ctx.createGain();
         send.gain.value = glide ? 0 : fxSendGain(value);
         if (glide) fxSet(ctx, send.gain, fxSendGain(value), true);
-        from.connect(send).connect(this.busFor(ctx, info.fx, info.tempo, info.main)[to]);
+        from.connect(send).connect(this.busFor(ctx, info.fx, info.tempo, main)[to]);
         outs.push(send);
         return send;
       };
@@ -551,9 +567,25 @@ const fxEngine = {
         for (const [key, [from, to]] of Object.entries(padSendSources)) {
           if (p[key] > 0) padSends[key] = addSend(from, p[key], to, false);
         }
-        if (mix.trkfx1send > 0) addSend(trackGain, mix.trkfx1send, "delayIn", false);
-        if (mix.trkfx2send > 0) addSend(trackGain, mix.trkfx2send, "reverbIn", false);
       }
+      const trackSends = {};
+      const trackSendTargets = { trkfx1send: "delayIn", trkfx2send: "reverbIn" };
+      if (this.enabled) {
+        for (const [key, to] of Object.entries(trackSendTargets)) {
+          if (mix[key] > 0) trackSends[key] = addSend(trackGain, mix[key], to, false);
+        }
+      }
+      // Mixer and master level of a sounding voice glide to new values
+      const mixTo = (m, level) => {
+        fxSet(ctx, trackGain.gain, fxLevel(m.trkgain), true);
+        if (trackPan.set) trackPan.set(m.trkpan, true);
+        fxSet(ctx, mainGain.gain, fxLevel(level), true);
+        if (!this.enabled) return;
+        for (const [key, to] of Object.entries(trackSendTargets)) {
+          if (trackSends[key]) fxSet(ctx, trackSends[key].gain, fxSendGain(m[key]), true);
+          else if (m[key] > 0) trackSends[key] = addSend(trackGain, m[key], to, true);
+        }
+      };
       const set = (q) => {
         chain.set(q, true);
         fxSet(ctx, padGain.gain, fxPadLevel(q.gaindb), true);
@@ -564,7 +596,7 @@ const fxEngine = {
           else if (q[key] > 0) padSends[key] = addSend(from, q[key], to, true);
         }
       };
-      return { input: chain.input, outs, set };
+      return { input: chain.input, outs, set, mixTo };
     };
     const first = params || {};
     let current = build(first, start, false);
@@ -573,6 +605,19 @@ const fxEngine = {
     const handle = {
       // Follows the current settings: glides on the running chain, or crossfades to a new one
       refresh() {
+        const context = info.live && info.live();
+        if (context) {
+          const mixKey = JSON.stringify([context.mix || {}, context.main || 0]);
+          if (mixKey !== JSON.stringify([mix, main || 0])) {
+            mix = context.mix || {};
+            main = context.main;
+            current.mixTo(mix, main);
+          }
+          // A changed delay or reverb rebuilds the bus; the sends of this voice move along
+          info.fx = context.fx;
+          info.tempo = context.tempo;
+          fxEngine.busFor(ctx, info.fx, info.tempo, main);
+        }
         const p = live && live();
         if (!p) return;
         const next = JSON.stringify(p);
@@ -597,7 +642,7 @@ const fxEngine = {
       },
       dispose() { fxLiveVoices.delete(handle); },
     };
-    if (live) fxLiveVoices.add(handle);
+    if (live || info.live) fxLiveVoices.add(handle);
     return handle;
   },
 };

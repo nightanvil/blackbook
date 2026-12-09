@@ -113,9 +113,6 @@ const shredderPlayer = {
   startVoice(pad, buffer, index, when, opts = {}) {
     const ctx = audioOut.context();
     const params = shredderParams(pad);
-    const bus = ctx.createGain();
-    const fx = fxEngine.connectVoice(ctx, bus, params, opts.velocity ?? 1, opts.fxInfo || padFxContext(), when, () => shredderParams(pad));
-    const [start] = shredderSliceRange(pad, index, buffer.length);
     const launch = params.samtrigtype ?? 0;
     // Toggle: a note switches the Shredder on, the next note switches it off, whatever slice it plays
     if (launch === 2 && !opts.preview) {
@@ -125,6 +122,10 @@ const shredderPlayer = {
         return null;
       }
     }
+    // Connected only for a note that plays, so a switching-off note leaves no effect chain behind
+    const bus = ctx.createGain();
+    const fx = fxEngine.connectVoice(ctx, bus, params, opts.velocity ?? 1, opts.fxInfo || padFxContext(), when, () => shredderParams(pad));
+    const [start] = shredderSliceRange(pad, index, buffer.length);
     const v = {
       ctx, pad, index, buffer, bus, fx, when, next: when, first: true, live: new Set(),
       start, pos: start, preview: !!opts.preview, toggle: launch === 2,

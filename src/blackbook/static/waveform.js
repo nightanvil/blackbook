@@ -281,12 +281,15 @@ class WaveView {
       const i = this.drag.index;
       const low = i > 0 ? m[i - 1] + 1 : 0;
       const high = i + 1 < m.length ? m[i + 1] - 1 : this.frames - 1;
-      m[i] = Math.max(low, Math.min(high, frame));
+      const moved = Math.max(low, Math.min(high, frame));
+      if (moved !== m[i]) this.drag.moved = true;
+      m[i] = moved;
       this.onChange("markers");
       this.draw();
       return;
     }
     if (this.drag.kind === "loopStart" || this.drag.kind === "loopEnd") {
+      this.drag.moved = true;
       if (this.drag.kind === "loopStart") this.loop.start = Math.max(0, Math.min(frame, this.loop.end - 1));
       else this.loop.end = Math.min(this.frames, Math.max(frame, this.loop.start + 1));
       this.onChange("loop");
@@ -313,9 +316,11 @@ class WaveView {
   mouseUp() {
     if (!this.drag) return;
     if (this.mode === "select" && ["marker", "loopStart", "loopEnd"].includes(this.drag.kind)) {
+      // A click only selects the marker; only a real move becomes an undo step
+      const moved = this.drag.moved;
       this.drag = null;
       this.draw();
-      this.onChange("edited");
+      this.onChange(moved ? "edited" : "picked");
       return;
     }
     if (this.drag.kind === "cursor") {

@@ -1798,7 +1798,9 @@ async function openAudioEditor(source, target) {
     wavePlayer.playLoop(v, Math.max(v.loop.start, v.loop.end - session.sample_rate), v.loop);
   };
   const history = async (which) => {
-    session = await api("POST", `/api/audio-edit/${session.id}/${which}`);
+    try {
+      session = await api("POST", `/api/audio-edit/${session.id}/${which}`);
+    } catch (err) { toast(err.message, true); return; }
     v.selection = null;
     v.cursor = null;
     await reload();
@@ -3246,13 +3248,14 @@ async function pollCard() {
   document.getElementById("b-plan").disabled = !available || !!state.saving;
   // A new source or a finished sync changes what the views show
   const dataKey = `${status.source}|${status.sync ? status.sync.last_sync : ""}`;
-  const reload = (available && state.cardPresent === false) || (state.dataKey !== undefined && state.dataKey !== dataKey);
+  const again = available && state.cardPresent === false;
+  const reload = again || (state.dataKey !== undefined && state.dataKey !== dataKey);
   state.dataKey = dataKey;
   state.physPresent = present;
   state.cardPresent = available;
   if (status.sync) applySyncState(status.sync);
   if (reload) {
-    toast(state.cardPresent === false ? "Card connected again, patches and projects reloaded" : "Patches and projects reloaded");
+    toast(again ? "Card connected again, patches and projects reloaded" : "Patches and projects reloaded");
     await loadLibrary();
     loadProjects();
   }
@@ -3450,6 +3453,8 @@ async function openSyncDialog(knownPlan = null) {
     const finish = (value) => { apply.onclick = null; cancel.onclick = null; dialog.onclose = null; if (dialog.open) dialog.close(); resolve(value); };
     cancel.onclick = () => finish(false);
     dialog.onclose = () => finish(false);
+    // Esc must not close the dialog while the sync runs on the server
+    dialog.oncancel = (ev) => { if (state.syncBusy) ev.preventDefault(); };
     apply.onclick = async () => {
       if (!plan.changes) { finish(true); return; }
       if (plan.mass_delete && !massBox.checked) { toast("Tick the box to allow the deletion", true); return; }
