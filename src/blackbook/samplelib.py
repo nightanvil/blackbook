@@ -73,3 +73,35 @@ def sample_index(card_root: Path, include_factory: bool = False, cache=None) -> 
                     pass
             result.append(entry)
     return result
+
+
+def library_index(root_id: str, base: Path, cache=None) -> list[dict]:
+    """Every WAV below a sample folder on the computer. Paths and folders start with the name of the folder."""
+    result: list[dict] = []
+    if not base.is_dir():
+        return result
+    for path in sorted(base.rglob("*")):
+        if path.suffix.lower() != ".wav" or path.name.startswith("._") or not path.is_file():
+            continue
+        rel = path.relative_to(base).as_posix()
+        shown = f"{base.name}/{rel}"
+        entry = {
+            "path": shown,
+            "name": path.name,
+            "folder": shown.rsplit("/", 1)[0],
+            "source": f"{root_id}:{rel}",
+            "size": path.stat().st_size,
+            "duration": None, "frames": None, "channels": None, "rate": None, "bits": None,
+            "factory": False, "recording": False, "uses": [], "library": True,
+        }
+        try:
+            if cache is not None:
+                head = cache.info(path)
+                entry.update(duration=head["duration"], frames=head["frames"], channels=head["channels"], rate=head["rate"], bits=head["bits"])
+            else:
+                info = read_info(path)
+                entry.update(duration=round(info.duration, 3), frames=info.frames, channels=info.channels, rate=info.sample_rate, bits=info.bits)
+        except (WavError, OSError):
+            pass
+        result.append(entry)
+    return result

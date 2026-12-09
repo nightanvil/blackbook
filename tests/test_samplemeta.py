@@ -261,3 +261,41 @@ def test_batch_rename_endpoint_uses_common_fields_and_moves_info(card: Path, tmp
         assert first["device"] == "TR8" and first["type"] == "SD" and first["notes"] == "keep me"
         # The project that used BD.wav points to the new name
         assert "SD_TR8_001.wav" in (card / "Projects" / "Song" / "project.xml").read_text(encoding="utf-8-sig")
+
+
+def test_library_folders_are_read_compared_and_copied(card: Path, tmp_path: Path, monkeypatch) -> None:
+    from blackbook import settings
+
+    store: dict = {}
+    monkeypatch.setattr(settings, "get", lambda key, default=None: store.get(key, default))
+    monkeypatch.setattr(settings, "set_value", lambda key, value: store.__setitem__(key, value))
+    collection = tmp_path / "Collection"
+    (collection / "Drums").mkdir(parents=True)
+    (collection / "Drums" / "kick.wav").write_bytes((card / "Samples" / "Pack" / "BD.wav").read_bytes())
+    make_wav(collection / "other.wav", frames=1234)
+    (collection / "Drums" / "._kick.wav").write_bytes(b"resource fork")
+    before = {p: p.read_bytes() for p in collection.rglob("*") if p.is_file()}
+    with client_for(card, tmp_path) as client:
+        assert client.get("/api/libraries").json() == []
+        assert client.put("/api/libraries", json={"paths": ["relative/path"]}).status_code == 400
+        assert client.put("/api/libraries", json={"paths": [str(tmp_path / "missing")]}).status_code == 400
+        assert client.put("/api/libraries", json={"paths": [str(card / "Samples")]}).status_code == 400
+        libs = client.put("/api/libraries", json={"paths": [str(collection), str(collection), ""]}).json()
+        assert [(lb["id"], lb["name"], lb["exists"]) for lb in libs] == [("lib1", "Collection", True)]
+        assert store["libraries"] == [str(collection.resolve())]
+
+        found = client.get("/api/library/lib1/samples").json()
+        items = {i["path"]: i for i in found["items"]}
+        assert set(items) == {"Collection/Drums/kick.wav", "Collection/other.wav"}
+        assert items["Collection/Drums/kick.wav"]["on_card"] == ["Samples/Pack/BD.wav"]
+        assert items["Collection/other.wav"]["on_card"] == []
+        assert client.get("/api/library/lib9/samples").status_code == 404
+
+        source = items["Collection/other.wav"]["source"]
+        done = client.post("/api/sample/copy", json={"source": source, "folder": "Samples/TR8", "name": "BD_TR8_001", "fields": {"device": "TR8", "type": "BD"}, "apply": True}).json()
+        assert done["source"] == "card:Samples/TR8/BD_TR8_001.wav"
+        meta = {s["path"]: s for s in client.get("/api/samples").json()}["Samples/TR8/BD_TR8_001.wav"]["meta"]
+        assert meta["device"] == "TR8" and meta["origin"] == str((collection / "other.wav").resolve())
+        assert client.get("/api/library/lib1/samples").json()["items"][1]["on_card"] == ["Samples/TR8/BD_TR8_001.wav"]
+    # The library itself is never changed
+    assert {p: p.read_bytes() for p in collection.rglob("*") if p.is_file()} == before

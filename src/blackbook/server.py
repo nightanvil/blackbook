@@ -125,8 +125,22 @@ class Sources:
     def __init__(self, card: Card, libraries: list[Path], inbox: Path):
         inbox.mkdir(parents=True, exist_ok=True)
         self.roots: dict[str, Path] = {"card": card.root, "inbox": inbox.resolve()}
-        for i, lib in enumerate(libraries, start=1):
-            self.roots[f"lib{i}"] = lib.resolve()
+        self.fixed = [lib.resolve() for lib in libraries]
+        self.set_libraries([])
+
+    def set_libraries(self, stored: list[Path]) -> None:
+        """Libraries from the command line first, then those from the settings, as lib1, lib2 ..."""
+        for key in [k for k in self.roots if k.startswith("lib")]:
+            del self.roots[key]
+        seen: list[Path] = []
+        for lib in [*self.fixed, *(p.resolve() for p in stored)]:
+            if lib not in seen:
+                seen.append(lib)
+        for i, lib in enumerate(seen, start=1):
+            self.roots[f"lib{i}"] = lib
+
+    def libraries(self) -> list[tuple[str, Path]]:
+        return [(k, v) for k, v in self.roots.items() if k.startswith("lib")]
 
     def resolve(self, source_id: str) -> Path:
         root_id, _, rel = source_id.partition(":")
@@ -307,6 +321,10 @@ class SampleBatchIn(BaseModel):
     gain: bool = False
     threshold: float = audioedit.TRIM_THRESHOLD_DB
     target: float = audioedit.AUTO_GAIN_DB
+
+
+class LibrariesIn(BaseModel):
+    paths: list[str]
 
 
 class BatchRenameIn(BaseModel):
@@ -577,6 +595,7 @@ def create_app(
     card = Card(card_root)
     source = {"name": "card"}
     sources = Sources(card, libraries, inbox_dir or settings.REPO_DIR / ".blackbook" / "inbox")
+    sources.set_libraries([Path(p) for p in settings.get("libraries", []) or []])
     backup = Backup(backup_dir, card.root)
     target = snapshot_target or (Path(settings.get("backup_target")) if settings.get("backup_target") else None)
 
@@ -1318,6 +1337,57 @@ def create_app(
         wav_cache.save()
         return items
 
+    def library_list() -> list[dict]:
+        fixed = set(sources.fixed)
+        return [{"id": key, "path": str(path), "name": path.name, "exists": path.is_dir(), "fixed": path in fixed}
+                for key, path in sources.libraries()]
+
+    @app.get("/api/libraries")
+    def libraries_get() -> list[dict]:
+        """Sample folders on the computer: from --library (fixed) and from the settings."""
+        return library_list()
+
+    @app.put("/api/libraries")
+    def libraries_put(body: LibrariesIn) -> list[dict]:
+        """Store the sample folders of the settings. blackbook only reads them, it never writes there."""
+        clean: list[str] = []
+        for raw in body.paths:
+            text = raw.strip()
+            if not text:
+                continue
+            path = Path(text).expanduser()
+            if not path.is_absolute():
+                raise HTTPException(400, f"{text}: give the full path of the folder")
+            path = path.resolve()
+            if not path.is_dir():
+                raise HTTPException(400, f"{path}: folder not found")
+            for inner, outer in ((path, phys.root), (path, card.root), (phys.root, path), (card.root, path)):
+                if inner == outer or inner.is_relative_to(outer):
+                    raise HTTPException(400, f"{path}: the card, the clone and folders that hold them cannot be a library")
+            if str(path) not in clean and path not in sources.fixed:
+                clean.append(str(path))
+        settings.set_value("libraries", clean)
+        sources.set_libraries([Path(p) for p in clean])
+        return library_list()
+
+    @app.get("/api/library/{root}/samples")
+    def library_samples(root: str) -> dict:
+        """Every WAV of a sample folder on the computer, with the files on the card that have the same audio."""
+        base = dict(sources.libraries()).get(root)
+        if base is None:
+            raise HTTPException(404, f"unknown library: {root}")
+        if not base.is_dir():
+            raise HTTPException(404, f"{base}: folder not found")
+        items = samplelib.library_index(root, base, wav_cache)
+        same: dict[str, list[str]] = {}
+        if active_present():
+            card_items = samplelib.sample_index(card.root, cache=wav_cache)
+            same = samplemeta.on_card(card.root, base, items, card_items)
+        for item in items:
+            item["on_card"] = same.get(item["source"], [])
+        wav_cache.save()
+        return {"id": root, "path": str(base), "items": items}
+
     @app.get("/api/samples/peaks")
     def samples_peaks(src: Annotated[list[str] | None, Query()] = None) -> dict:
         """Small waveforms of samples on the card, in the inbox or a library, from the local cache or read once."""
@@ -1406,8 +1476,17 @@ def create_app(
     @app.post("/api/sample/copy")
     def sample_copy(body: SampleCopyIn) -> dict:
         """Copy a WAV into a folder of the card under a new name, with its metadata. Patches and
-        projects keep using the original. Without apply only checks the target and finds identical audio."""
-        path, rel = card_wav(body.source)
+        projects keep using the original. Without apply only checks the target and finds identical audio.
+        A file from a sample folder on the computer is copied onto the card; its full path is the origin."""
+        if body.source.partition(":")[0].startswith("lib"):
+            if not active_present():
+                raise HTTPException(409, "card not connected")
+            path = sources.resolve(body.source)
+            if not path.is_file() or path.suffix.lower() != ".wav":
+                raise HTTPException(404, "WAV file not found")
+            rel = str(path)
+        else:
+            path, rel = card_wav(body.source)
         folder = body.folder.strip().strip("/")
         if folder.split("/")[0] != "Samples" or ".." in folder.split("/"):
             raise HTTPException(400, "the target folder must lie under Samples/")

@@ -83,6 +83,37 @@ def duplicate_groups(card_root: Path, items: list[dict]) -> list[list[str]]:
     return sorted(groups)
 
 
+def on_card(card_root: Path, base: Path, entries: list[dict], card_items: list[dict]) -> dict[str, list[str]]:
+    """Card relative paths with the same audio, per library entry (keyed by source).
+
+    Only files with the same format and length are hashed. base is the library folder; the
+    relative path of an entry is the part of its source after the colon."""
+    by_sig: dict[tuple, list[str]] = {}
+    for item in card_items:
+        sig = signature(item)
+        if sig is not None:
+            by_sig.setdefault(sig, []).append(item["path"])
+    found: dict[str, list[str]] = {}
+    for entry in entries:
+        candidates = by_sig.get(signature(entry) or ())
+        if not candidates:
+            continue
+        try:
+            own = audio_hash(base / entry["source"].partition(":")[2])
+        except (WavError, OSError):
+            continue
+        same = []
+        for rel in candidates:
+            try:
+                if audio_hash(card_root / rel) == own:
+                    same.append(rel)
+            except (WavError, OSError):
+                continue
+        if same:
+            found[entry["source"]] = same
+    return found
+
+
 def identical_to(card_root: Path, path: Path, items: list[dict]) -> list[str]:
     """Card relative paths of other files whose audio equals the file at path."""
     try:

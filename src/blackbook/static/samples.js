@@ -1,6 +1,10 @@
-// Samples tab: every WAV on the card, where it is used, its info, play, edit, copy, rename, delete
+// Samples tab: every WAV on the card, where it is used, its info, play, edit, copy, rename, delete.
+// A sample folder on the computer can be the source instead: read only, compared with the card, copied onto it
 
 const lib = {
+  source: "card", // "card" or the id of a library folder (lib1, lib2 ...)
+  libraries: [], // sample folders on the computer, from /api/libraries
+  cardItems: null, // samples of the card while a library is shown, for the numbers of new names
   items: null,
   factory: false,
   loading: false,
@@ -30,7 +34,49 @@ async function loadScheme(force = false) {
   return lib.scheme;
 }
 
+async function loadLibraries() {
+  try { lib.libraries = await api("GET", "/api/libraries"); } catch (_) { lib.libraries = []; }
+  const select = $("smp-source");
+  select.replaceChildren(el("option", { value: "card" }, "Card"),
+    ...lib.libraries.map((l) => el("option", { value: l.id, title: l.path }, `Library: ${l.name}${l.exists ? "" : " (not found)"}`)));
+  if (!lib.libraries.some((l) => l.id === lib.source)) lib.source = "card";
+  select.value = lib.source;
+  applySource();
+}
+
+function applySource() {
+  const card = lib.source === "card";
+  document.querySelectorAll("#view-samples .card-only").forEach((n) => { n.hidden = !card; });
+  document.querySelectorAll("#view-samples .lib-only").forEach((n) => { n.hidden = card; });
+  $("smp-search").placeholder = card ? "Search file, folder, project, patch" : "Search file or folder";
+}
+
+async function loadLibrarySamples(force) {
+  const list = $("smp-list");
+  if (lib.items && !force) { renderSamples(); return; }
+  if (lib.loading) return;
+  lib.loading = true;
+  const current = lib.libraries.find((l) => l.id === lib.source);
+  list.replaceChildren(el("p", { class: "muted", style: "padding:12px" }, `Reading ${current ? current.path : "the folder"} ... The first time takes a while for a large folder.`));
+  try {
+    const [found] = await Promise.all([api("GET", `/api/library/${lib.source}/samples`), loadScheme(),
+      lib.cardItems ? null : api("GET", "/api/samples").then((items) => { lib.cardItems = items; }).catch(() => {})]);
+    lib.items = found.items;
+    lib.peaks.clear();
+    lib.sel.clear();
+    if (current) lib.open.add(current.name);
+  } catch (err) {
+    lib.items = null;
+    list.replaceChildren(el("p", { class: "err", style: "padding:12px" }, err.message));
+    return;
+  } finally {
+    lib.loading = false;
+  }
+  renderSamples();
+}
+
 async function loadSamples(force = false) {
+  if (lib.source !== "card") { await loadLibrarySamples(force); return; }
   const list = $("smp-list");
   const wantFactory = $("smp-factory").checked;
   if (lib.items && !force && lib.factory === wantFactory) { renderSamples(); return; }
@@ -39,6 +85,7 @@ async function loadSamples(force = false) {
   if (!lib.items) list.replaceChildren(el("p", { class: "muted", style: "padding:12px" }, "Reading the card ..."));
   try {
     [lib.items] = await Promise.all([api("GET", "/api/samples" + (wantFactory ? "?factory=true" : "")), loadScheme()]);
+    lib.cardItems = lib.items;
     lib.factory = wantFactory;
     lib.dupes = null;
     lib.peaks.clear();
@@ -96,6 +143,11 @@ function hasInfo(s) {
 
 function sampleMatches(s, ignoreFolder = false) {
   const q = $("smp-search").value.trim().toLowerCase();
+  if (s.library) {
+    if ($("smp-notoncard").checked && s.on_card.length) return false;
+    if (!ignoreFolder && lib.folder && s.folder !== lib.folder && !s.folder.startsWith(lib.folder + "/")) return false;
+    return !q || q.split(/\s+/).every((word) => s.path.toLowerCase().includes(word));
+  }
   const where = $("smp-project").value;
   const m = s.meta || {};
   if ($("smp-recordings").checked && !s.recording) return false;
@@ -158,6 +210,9 @@ function metaPills(s) {
   (m.tags || []).forEach((t) => pills.push(el("span", { class: "meta-pill", title: "Tag" }, t)));
   if (m.bpm) pills.push(el("span", { class: "meta-pill", title: "Tempo" }, `${+m.bpm.toFixed(1)} BPM`));
   if (m.key) pills.push(el("span", { class: "meta-pill", title: "Key or note" }, m.key));
+  if (s.library && s.on_card.length) {
+    pills.push(el("span", { class: "meta-pill dupe same", title: "The same audio is on the card:\n" + s.on_card.join("\n") }, `on the card${s.on_card.length > 1 ? ` ×${s.on_card.length}` : ""}`));
+  }
   const same = lib.dupes && lib.dupes.get(s.path);
   if (same) {
     const differs = lib.dupeDiffers.has(s.path);
@@ -197,6 +252,7 @@ function renderSamples() {
   }[sort];
   items.sort(by);
   const shown = items.slice(0, 1000);
+  if (lib.source !== "card") { renderLibrary(list, items, shown); return; }
   const unused = items.filter((s) => !s.uses.length && !s.factory).length;
   const selectable = shown.filter((s) => !s.factory);
   const allOn = selectable.length > 0 && selectable.every((s) => lib.sel.has(s.source));
@@ -237,6 +293,85 @@ function renderSamples() {
     items.length > 1000 ? el("p", { class: "muted", style: "padding:8px" }, `Showing the first 1000 of ${items.length}. Narrow the search.`) : null);
   markPlaying();
   loadPeaks(shown);
+}
+
+// Rows of a sample folder on the computer: play, info, copy onto the card; nothing there is changed
+function renderLibrary(list, items, shown) {
+  const current = lib.libraries.find((l) => l.id === lib.source);
+  const onCard = items.filter((s) => s.on_card.length).length;
+  const rows = [];
+  for (const s of shown) {
+    rows.push(el("tr", {},
+      el("td", { class: "smp-pick" }),
+      el("td", { class: "smp-play" }, el("button", { class: "small playbtn", "data-src": s.source, onclick: () => play(s.source) })),
+      el("td", { class: "smp-name" },
+        el("div", {}, s.name),
+        el("div", { class: "muted smp-folder" }, s.folder),
+        metaPills(s)),
+      el("td", { class: "smp-wave" }, el("canvas", { class: "smp-mini", "data-src": s.source, title: "Click to play", onclick: () => play(s.source) })),
+      el("td", { class: "muted smp-dur" }, fmtDuration(s.duration)),
+      el("td", { class: "smp-uses" }, s.frames == null ? el("span", { class: "use-pill unused", title: "Not a WAV the device can read" }, "unreadable") : null),
+      el("td", { class: "sample-actions" },
+        el("button", { class: "small" + (lib.info === s.source ? " on" : ""), title: "Format, tempo and files on the card with the same audio", onclick: () => { lib.info = lib.info === s.source ? null : s.source; renderSamples(); } }, "Info"),
+        el("button", { class: "small", disabled: s.frames == null, title: "Copy onto the card under a name from the name scheme; the file here stays as it is", onclick: () => namingDialog(s, "copy") }, "Copy to card ..."))));
+    if (lib.info === s.source) rows.push(el("tr", { class: "smp-info-row" }, el("td", { colspan: 7 }, libraryInfoPanel(s))));
+  }
+  fill(list,
+    el("div", { class: "smp-head" },
+      lib.folder ? el("b", {}, lib.folder + "  ") : null,
+      el("span", {}, `${items.length} sample${items.length === 1 ? "" : "s"}`),
+      onCard ? el("span", { class: "muted" }, ` · ${onCard} already on the card`) : null,
+      current ? el("div", { class: "muted hint-small" }, `${current.path} · read only, blackbook never changes files here`) : null),
+    el("table", { class: "samples-table smp-table" }, el("tbody", {}, rows)),
+    items.length > 1000 ? el("p", { class: "muted", style: "padding:8px" }, `Showing the first 1000 of ${items.length}. Narrow the search or choose a folder.`) : null);
+  markPlaying();
+  loadPeaks(shown);
+}
+
+function libraryInfoPanel(s) {
+  const row = (label, value) => (value == null || value === "" ? null : el("tr", {}, el("td", { class: "muted" }, label), el("td", {}, value)));
+  const tempo = el("span", { class: "muted" }, "analyzing ...");
+  const format = s.frames == null ? "not readable" : `${s.channels === 1 ? "mono" : s.channels === 2 ? "stereo" : `${s.channels} channels`}, ${s.rate} Hz, ${s.bits} bit`;
+  api("GET", "/api/bpm?src=" + encodeURIComponent(s.source)).then((r) => {
+    tempo.textContent = r.uncertain || !r.bpm ? "no clear pulse" : `${r.bpm.toFixed(1)} BPM${r.beats ? `, ${r.beats} beats` : ""}`;
+  }).catch(() => { tempo.textContent = "not readable"; });
+  return el("div", { class: "smp-info" },
+    el("table", { class: "smp-info-table" }, el("tbody", {},
+      row("Format", format),
+      row("Length", s.frames == null ? "" : `${fmtDuration(s.duration)} · ${s.frames} frames · ${fmtBytes(s.size)}`),
+      row("Analysis", tempo),
+      row("On the card", s.on_card.length ? el("div", {}, s.on_card.map((p) => el("div", { class: "smp-same" }, p))) : el("span", { class: "muted" }, "no file with the same audio")))),
+    el("div", { class: "smp-info-actions" },
+      el("button", { class: "small primary", disabled: s.frames == null, onclick: () => namingDialog(s, "copy") }, "Copy to card ...")));
+}
+
+// Sample folders on the computer; blackbook only reads them
+async function librariesDialog() {
+  await loadLibraries();
+  const paths = lib.libraries.filter((l) => !l.fixed).map((l) => l.path);
+  const fixed = lib.libraries.filter((l) => l.fixed);
+  const body = $("smp-dialog-body");
+  const actions = $("smp-dialog-actions");
+  const render = (done) => {
+    fill(body,
+      el("h2", {}, "Library folders"),
+      el("p", { class: "muted" }, "Folders with samples on this computer. Each one is a source in the Samples tab: listen, analyze the tempo, see what is already on the card and copy files onto the card under a name from the name scheme. blackbook only reads these folders, it never changes, moves or deletes anything there."),
+      fixed.length ? el("div", {}, el("div", { class: "label" }, "From the command line (--library)"), fixed.map((l) => el("div", { class: "muted" }, l.path))) : null,
+      el("div", { class: "label" }, "Folders"),
+      el("table", { class: "nd-table" }, el("tbody", {}, paths.map((p, i) => el("tr", {},
+        el("td", {}, el("input", { type: "text", value: p, class: "nd-comment", placeholder: "Full path, e.g. /home/me/Samples", oninput: (ev) => { paths[i] = ev.target.value; } })),
+        el("td", {}, el("button", { class: "small", title: "Remove from the list; the folder stays as it is", onclick: () => { paths.splice(i, 1); render(done); } }, "✕")))))),
+      el("button", { class: "small", onclick: () => { paths.push(""); render(done); } }, "+ Folder"));
+    fill(actions,
+      el("button", { onclick: () => done(null) }, "Cancel"),
+      el("button", { class: "primary", onclick: (ev) => busyWhile(ev.currentTarget, async () => {
+        try { await api("PUT", "/api/libraries", { paths }); } catch (err) { toast(err.message, true); return; }
+        done(true);
+        toast("Library folders saved");
+        await loadLibraries();
+      }) }, "Save"));
+  };
+  return smpDialog(render);
 }
 
 // Small waveforms: known ones are drawn at once, the rest is fetched in chunks from the top
@@ -506,7 +641,7 @@ function schemeName(f) {
 function nextNumber(folder, prefix, exceptSource) {
   const pattern = new RegExp("^" + prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "_(\\d{3,})\\.wav$", "i");
   let high = 0;
-  for (const s of lib.items || []) {
+  for (const s of lib.cardItems || lib.items || []) {
     if (s.folder.toLowerCase() !== folder.toLowerCase() || s.source === exceptSource) continue;
     const m = pattern.exec(s.name);
     if (m) high = Math.max(high, Number(m[1]));
@@ -664,7 +799,8 @@ async function namingDialog(s, mode) {
       const result = await api("POST", "/api/sample/copy", { ...request, apply: true });
       done(true);
       toast(`Copied to ${result.new_path}`);
-      lib.folder = folderOf();
+      lib.cardItems = null;
+      if (lib.source === "card") lib.folder = folderOf();
       loadSamples(true);
     } catch (err) { toast(err.message, true); }
   };
@@ -806,6 +942,19 @@ $("smp-dupes").addEventListener("change", async () => {
 $("smp-factory").addEventListener("change", () => loadSamples(true));
 $("smp-reload").addEventListener("click", () => loadSamples(true));
 $("smp-scheme").addEventListener("click", () => schemeDialog());
+$("smp-libs").addEventListener("click", () => librariesDialog());
+$("smp-notoncard").addEventListener("change", renderSamples);
+$("smp-source").addEventListener("change", () => {
+  lib.source = $("smp-source").value;
+  lib.items = null;
+  lib.folder = "";
+  lib.info = null;
+  lib.sel.clear();
+  lib.dupes = null;
+  applySource();
+  loadSamples(true);
+});
+loadLibraries();
 document.querySelectorAll("nav button").forEach((button) => button.addEventListener("click", () => {
   if (button.dataset.view === "samples") loadSamples(!lib.items);
 }));

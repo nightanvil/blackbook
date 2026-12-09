@@ -88,8 +88,11 @@
     <!-- Samples -->
     <section id="view-samples" class="view">
       <aside class="filters">
+        <label title="The card, or a sample folder on this computer (Library folders ...)">Source
+          <select id="smp-source"><option value="card">Card</option></select>
+        </label>
         <input id="smp-search" type="search" placeholder="Search file, folder, project, patch">
-        <label>Used by
+        <label class="card-only">Used by
           <select id="smp-project"><option value="">Any project or none</option></select>
         </label>
         <label>Sort
@@ -99,24 +102,26 @@
             <option value="duration">Length</option>
           </select>
         </label>
-        <label>Device
+        <label class="card-only">Device
           <select id="smp-device"><option value="">Any</option></select>
         </label>
-        <label>Type
+        <label class="card-only">Type
           <select id="smp-type"><option value="">Any</option></select>
         </label>
-        <label>Tag
+        <label class="card-only">Tag
           <select id="smp-tag"><option value="">Any</option></select>
         </label>
-        <label class="check"><input id="smp-recordings" type="checkbox">Recordings only (RC...)</label>
-        <label class="check"><input id="smp-unused" type="checkbox">Unused only</label>
-        <label class="check"><input id="smp-noinfo" type="checkbox">Without info only</label>
-        <label class="check"><input id="smp-dupes" type="checkbox">Identical audio only</label>
-        <label class="check smp-sub" title="Hide groups whose files already share name and info"><input id="smp-dupes-diff" type="checkbox">... where name or info differ</label>
-        <label class="check"><input id="smp-factory" type="checkbox">Include factory samples</label>
+        <label class="check card-only"><input id="smp-recordings" type="checkbox">Recordings only (RC...)</label>
+        <label class="check card-only"><input id="smp-unused" type="checkbox">Unused only</label>
+        <label class="check card-only"><input id="smp-noinfo" type="checkbox">Without info only</label>
+        <label class="check card-only"><input id="smp-dupes" type="checkbox">Identical audio only</label>
+        <label class="check smp-sub card-only" title="Hide groups whose files already share name and info"><input id="smp-dupes-diff" type="checkbox">... where name or info differ</label>
+        <label class="check card-only"><input id="smp-factory" type="checkbox">Include factory samples</label>
+        <label class="check lib-only" hidden title="Hide files whose audio is already somewhere on the card"><input id="smp-notoncard" type="checkbox">Not on the card yet</label>
         <div class="smp-tools">
           <button id="smp-reload" class="small" type="button">Reload</button>
           <button id="smp-scheme" class="small" type="button" title="Devices, types and tags for sample names">Name scheme ...</button>
+          <button id="smp-libs" class="small" type="button" title="Sample folders on this computer, shown as sources; blackbook only reads them">Library folders ...</button>
         </div>
         <div class="label">Folders</div>
         <div id="smp-tree" class="smp-tree"></div>
