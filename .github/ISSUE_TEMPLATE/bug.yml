@@ -1,0 +1,84 @@
+name: Found an issue
+description: Something in blackbook does not work, or the blackbox does something odd with what blackbook wrote
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. The more exact the steps, the faster it can be fixed.
+        The button in blackbook fills in version, system and browser for you.
+  - type: textarea
+    id: did
+    attributes:
+      label: What did you do?
+      description: Step by step, from the view you started in (Projects, Patches, Samples, Build, Backup).
+      placeholder: |
+        1. Opened project ...
+        2. Clicked ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened instead?
+      description: Error messages from blackbook, the device or the terminal window help a lot.
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where did it happen?
+      options:
+        - In blackbook
+        - On the blackbox, with something blackbook wrote
+        - Both
+        - Not sure
+    validations:
+      required: true
+  - type: dropdown
+    id: again
+    attributes:
+      label: Does it happen again when you repeat the steps?
+      options:
+        - "Yes, every time"
+        - Sometimes
+        - Only once so far
+        - Did not try
+  - type: input
+    id: version
+    attributes:
+      label: blackbook version
+      description: Shown at the top left next to "blackbook".
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Operating system
+      placeholder: Linux / Windows / macOS and version
+  - type: input
+    id: browser
+    attributes:
+      label: Browser
+  - type: input
+    id: firmware
+    attributes:
+      label: blackbox firmware
+      description: Only if the device is involved. Shown on the device under Settings.
+  - type: textarea
+    id: log
+    attributes:
+      label: Log
+      description: The log button in the top bar of blackbook, then Copy. Paste the lines around the problem.
+      render: text
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots, files, anything else
+      description: Drag screenshots here. If a project or patch file is involved, attach it as a ZIP; never attach samples you may not share.

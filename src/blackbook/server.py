@@ -5,6 +5,7 @@ from __future__ import annotations
 import filecmp
 import logging
 import os
+import platform
 import re
 import shutil
 import subprocess
@@ -33,6 +34,7 @@ from . import (
     builder,
     folderops,
     naming,
+    notices,
     padparams,
     patchedit,
     projectseq,
@@ -188,6 +190,10 @@ class Sources:
         if path != base and not path.is_relative_to(base):
             raise HTTPException(403, "path outside of source root")
         return path
+
+
+class NoticesReadIn(BaseModel):
+    ids: list[str] = Field(default_factory=list, max_length=200)
 
 
 class ImportPrepareIn(BaseModel):
@@ -950,6 +956,7 @@ def create_app(
             "backup_unreachable": str(snapshots.repo.target) if snapshots.unreachable() else None,
             "first_start": not settings.get("welcome_done", False),
             "version": updater.__version__,
+            "system": f"{platform.system()} {platform.release()}".strip(),
             "dev_checkout": updater.is_git_checkout(),
             "git_available": git_executable() is not None,
             "suggested_backup": str(default_target()),
@@ -3194,6 +3201,14 @@ def create_app(
     def welcome_done() -> dict:
         settings.set_value("welcome_done", True)
         return {"ok": True}
+
+    @app.get("/api/notices")
+    def notices_list() -> dict:
+        return notices.listing()
+
+    @app.post("/api/notices/read")
+    def notices_read(body: NoticesReadIn) -> dict:
+        return notices.mark_read(body.ids)
 
     @app.get("/api/update/check")
     def update_check() -> dict:

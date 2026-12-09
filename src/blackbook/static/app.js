@@ -602,6 +602,76 @@ async function showLog() {
   await load();
 }
 document.getElementById("log-btn").addEventListener("click", showLog);
+
+// Important notices (problems of earlier versions and their repair); the bell lights up while one is unread
+const GITHUB_REPO = "https://github.com/nightanvil/blackbook";
+
+async function loadNotices() {
+  let data;
+  try { data = await api("GET", "/api/notices"); } catch (_) { return null; }
+  const bell = document.getElementById("notice-btn");
+  bell.classList.toggle("lit", data.unread > 0);
+  bell.title = data.unread
+    ? `${data.unread} unread notice${data.unread > 1 ? "s" : ""}: important notes about earlier versions. Click to read.`
+    : "Notices: important notes about earlier versions";
+  return data;
+}
+
+// Repair offered under a notice, with what the card shows right now
+function noticeAction(notice, dialog) {
+  if (notice.action !== "fix_pack") return null;
+  const projects = (state.projects || []).filter((p) => p.folder_pads).length;
+  const patches = (state.patches || []).filter((p) => p.empty_pads).length;
+  if (!projects && !patches) {
+    return el("p", { class: "notice-state ok" }, "Your card shows no such pads. Nothing to repair.");
+  }
+  const parts = [projects ? `${projects} project${projects > 1 ? "s" : ""}` : "", patches ? `${patches} user patch${patches > 1 ? "es" : ""}` : ""].filter(Boolean);
+  return el("div", { class: "notice-state warn" },
+    el("span", {}, `On your card: ${parts.join(" and ")} with such pads.`),
+    el("button", { class: "primary small", onclick: () => { dialog.close(); clearFolderPads(null); } }, "Fix Pack"));
+}
+
+async function showNotices() {
+  const data = await loadNotices();
+  if (!data) { toast("Notices could not be loaded", true); return; }
+  const dialog = document.getElementById("message-dialog");
+  const list = data.notices.length
+    ? data.notices.map((n) => el("section", { class: "notice" + (n.read ? "" : " unread") },
+      el("div", { class: "notice-head" }, el("strong", {}, n.title), el("span", { class: "muted" }, n.date), n.read ? null : el("span", { class: "badge" }, "new")),
+      ...notesBlocks(n.body),
+      noticeAction(n, dialog)))
+    : [el("p", { class: "muted" }, "No notices.")];
+  fill(document.getElementById("message-content"), el("h2", {}, "Notices"),
+    el("p", { class: "muted hint-small" }, "Important notes about problems of earlier versions and how to repair them. They stay here to read again."),
+    ...list);
+  fill(document.getElementById("message-actions"), el("button", { class: "primary", onclick: () => dialog.close() }, "Close"));
+  dialog.classList.add("wide");
+  dialog.onclose = () => { dialog.classList.remove("wide"); dialog.onclose = null; };
+  dialog.showModal();
+  const unread = data.notices.filter((n) => !n.read).map((n) => n.id);
+  if (unread.length) {
+    try { await api("POST", "/api/notices/read", { ids: unread }); } catch (_) { /* stays lit, opens again next time */ }
+    loadNotices();
+  }
+}
+
+// GitHub issue forms, prefilled with version and system; nothing about the card is sent
+async function openIssueForm(template) {
+  let info = {};
+  try { info = await api("GET", "/api/info"); } catch (_) { /* fields stay empty */ }
+  const params = new URLSearchParams({ template });
+  const version = info.version ? `${info.version}${info.commit ? ` (${info.commit})` : ""}` : "";
+  if (version) params.set("version", version);
+  if (template === "bug.yml") {
+    if (info.system) params.set("system", info.system);
+    params.set("browser", navigator.userAgent);
+  }
+  window.open(`${GITHUB_REPO}/issues/new?${params}`, "_blank", "noopener");
+}
+
+document.getElementById("notice-btn").addEventListener("click", showNotices);
+document.getElementById("issue-btn").addEventListener("click", () => openIssueForm("bug.yml"));
+document.getElementById("idea-btn").addEventListener("click", () => openIssueForm("idea.yml"));
 document.getElementById("help-close").addEventListener("click", closeHelp);
 document.getElementById("help").addEventListener("click", (ev) => { if (ev.target.id === "help") closeHelp(); });
 
@@ -3860,6 +3930,7 @@ async function start() {
   if (fresh.first_start) showWelcome(fresh);
   else await offerCloneAtStart();
   checkForUpdate();
+  loadNotices();
   await loadBrowser();
 }
 

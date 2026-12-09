@@ -127,6 +127,18 @@ body { min-width: 860px; }
 .iconbtn { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 32px; padding: 0; background: transparent; border: none; color: var(--muted); border-radius: var(--radius); }
 .iconbtn:hover { color: var(--text); background: var(--panel-2); }
 .iconbtn svg, .iconbtn img { display: block; }
+#notice-btn { position: relative; }
+/* Bell with an unread notice */
+#notice-btn.lit { color: var(--warn); }
+#notice-btn.lit::after { content: ""; position: absolute; top: 5px; right: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--err); box-shadow: 0 0 0 2px var(--bg); }
+.notice { margin: 12px 0; padding: 4px 14px 10px; border: 1px solid var(--line); border-radius: var(--radius); }
+.notice.unread { border-color: var(--warn); }
+.notice-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin: 8px 0 4px; }
+.notice ul { margin: 4px 0; padding-left: 18px; }
+.notice p { margin: 6px 0; line-height: 1.45; }
+.notice-state { display: flex; gap: 10px; align-items: center; justify-content: space-between; margin-top: 10px; padding: 8px 10px; border-radius: var(--radius); background: var(--panel-2); }
+.notice-state.warn { color: var(--warn); }
+.notice-state.ok { color: var(--ok); }
 .themesw { display: inline-flex; background: var(--panel-2); border-radius: var(--radius); padding: 2px; }
 .themesw button { width: 28px; height: 26px; padding: 0; display: inline-flex; align-items: center; justify-content: center; background: none; border: none; color: var(--muted); border-radius: 5px; }
 .themesw button[aria-pressed="true"] { background: var(--panel); color: var(--text); }

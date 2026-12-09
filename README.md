@@ -240,7 +240,9 @@ I have no Mac and cannot test blackbook on macOS myself. A user reported that bl
 
 ## Feedback
 
-Please use [GitHub Issues](https://github.com/nightanvil/blackbook/issues) for ideas and bug reports. Helpful in a bug report: what you did, what you expected, what happened instead, and your system.
+Please use [GitHub Issues](https://github.com/nightanvil/blackbook/issues) for ideas and bug reports. The bug and light bulb buttons at the top of blackbook open the right form with the version, your system and your browser already filled in.
+
+When a new version brings an important notice about a problem of earlier versions, the bell at the top of blackbook lights up. It explains what happened, that it is fixed and how to repair your card, and keeps the notice to read again.
 
 ## Use at your own risk
 

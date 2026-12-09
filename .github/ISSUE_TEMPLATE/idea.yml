@@ -1,0 +1,37 @@
+name: Idea
+description: Something blackbook should do, or do differently
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Every idea is read. Describe what you want to reach; the how can come later.
+  - type: textarea
+    id: goal
+    attributes:
+      label: What would you like to do?
+      description: What you want to reach with your blackbox or your samples.
+    validations:
+      required: true
+  - type: textarea
+    id: today
+    attributes:
+      label: How do you do it today, and what is in the way?
+  - type: textarea
+    id: proposal
+    attributes:
+      label: How could it look in blackbook?
+      description: Where in blackbook, which buttons, what happens. Sketches or screenshots welcome.
+  - type: dropdown
+    id: importance
+    attributes:
+      label: How much would it help you?
+      options:
+        - Nice to have
+        - Would use it often
+        - Blocks my workflow today
+  - type: input
+    id: version
+    attributes:
+      label: blackbook version
+      description: Shown at the top left next to "blackbook".
