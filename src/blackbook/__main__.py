@@ -52,7 +52,12 @@ def serve(argv: list[str]) -> None:
         default=os.environ.get("BLACKBOOK_BACKUP_DIR", str(REPO_DIR / "backups")),
         help="folder for copies of modified card files (default: <repo>/backups)",
     )
-    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help='port of the local web server (default: "port" in .blackbook/settings.json, else 8765)',
+    )
     parser.add_argument("--no-browser", action="store_true", help="do not open the browser")
     args = parser.parse_args(argv)
 
@@ -62,10 +67,19 @@ def serve(argv: list[str]) -> None:
     import uvicorn
 
     from . import __version__, log
+    from . import port as ports
     from .server import create_app
 
     log_path = log.setup()
-    log.logger.info("blackbook %s starting, card %s, port %d", __version__, card_path, args.port)
+    try:
+        port = ports.resolve(args.port)
+        ports.store_default()
+        sock = ports.bind(port)
+    except ports.PortError as exc:
+        log.logger.error("blackbook %s cannot start: %s", __version__, exc)
+        print(flush=True)
+        sys.exit(str(exc))
+    log.logger.info("blackbook %s starting, card %s, port %d", __version__, card_path, port)
 
     app = create_app(
         card_path,
@@ -74,7 +88,7 @@ def serve(argv: list[str]) -> None:
         resolve_target(args.backup_target),
         detect_card=detect,
     )
-    url = f"http://127.0.0.1:{args.port}/"
+    url = f"http://{ports.HOST}:{port}/"
     print()
     print(f"blackbook is running. Open this address in your browser: {url}")
     if card_path.is_dir():
@@ -89,10 +103,10 @@ def serve(argv: list[str]) -> None:
     if not args.no_browser:
         webbrowser.open(url)
     server = uvicorn.Server(
-        uvicorn.Config(app, host="127.0.0.1", port=args.port, log_level="warning", timeout_graceful_shutdown=5)
+        uvicorn.Config(app, host=ports.HOST, port=port, log_level="warning", timeout_graceful_shutdown=5)
     )
     app.state.stop_server = lambda: setattr(server, "should_exit", True)
-    server.run()
+    server.run(sockets=[sock])
     if app.state.restart_requested:
         restart(argv)
 

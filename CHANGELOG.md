@@ -5,6 +5,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ## [Unreleased]
 
+### Added
+
+- The port of blackbook can be set in `.blackbook/settings.json` (`"port"`, default 8765) for computers where another program uses port 8765. `--port` on the command line still works and wins over the setting.
+
+### Changed
+
+- If the port is already in use, blackbook stops with a message that says how to choose another port, instead of an error from the web server. blackbook does not switch to another port by itself.
+
 ## [0.5.1] - 2026-12-02
 
 ### Fixed
