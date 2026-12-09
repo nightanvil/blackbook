@@ -89,6 +89,7 @@ CARD_WRITES = {
     "/api/samples/merge": "merging duplicate samples",
     "/api/patch/rename": "renaming a patch",
     "/api/project/rename": "renaming a project",
+    "/api/projects/clear-folder-pads": "cleaning up empty pads",
     "/api/project/relink-missing": "pointing a missing sample to another file",
     "/api/backup/prune": "cleaning up the backup history",
     "/api/patch/tags": "saving tags",
@@ -269,6 +270,11 @@ class RenamePatchIn(BaseModel):
 class RenameProjectIn(BaseModel):
     name: str
     new_name: str
+    apply: bool = False
+
+
+class ClearFolderPadsIn(BaseModel):
+    names: list[str] | None = None  # None: every project on the card
     apply: bool = False
 
 
@@ -1960,6 +1966,48 @@ def create_app(
             raise HTTPException(400, f"renaming failed: {exc}") from exc
         snapshots.after_write(what)
         return summary | {"name": new_name}
+
+    @app.post("/api/projects/clear-folder-pads")
+    def projects_clear_folder_pads(body: ClearFolderPadsIn) -> dict:
+        """Set empty pads stored as a bare folder to filename="" so Pack on the device runs through.
+
+        names lists projects, each with its autosave copy; without names every project on the card.
+        Without apply only lists the projects and how many pads would change."""
+        if not active_present():
+            raise HTTPException(409, "card not connected")
+        projects_dir = card.root / "Projects"
+        if body.names is None:
+            folders = sorted((p for p in projects_dir.iterdir() if p.is_dir()), key=lambda p: p.name.casefold()) \
+                if projects_dir.is_dir() else []
+        else:
+            folders = []
+            for name in body.names:
+                project_xml(name)
+                folders.append(projects_dir / name)
+                autosave = projects_dir / f"{name} - autosave"
+                if not name.endswith(" - autosave") and autosave.is_dir():
+                    folders.append(autosave)
+        changes: list[tuple[str, str, int]] = []
+        for folder in folders:
+            xml_path = folder / "project.xml"
+            if not xml_path.is_file():
+                continue
+            text = xml_path.read_bytes().decode("utf-8-sig", errors="replace")
+            new_text, count = folderops.clear_folder_pads(text)
+            if count:
+                changes.append((folder.name, new_text, count))
+        summary = {"projects": [{"name": name, "count": count} for name, _, count in changes]}
+        if not body.apply or not changes:
+            return summary
+        what = f"cleaning up empty pads in {len(changes)} project{'s' if len(changes) > 1 else ''}"
+        snapshots.before_write(what)
+        try:
+            for name, text, _ in changes:
+                write_xml(f"Projects/{name}/project.xml", text)
+        except OSError as exc:
+            raise HTTPException(400, f"writing failed: {exc}") from exc
+        snapshots.after_write(what)
+        return summary
 
     @app.post("/api/patch/delete")
     def patch_delete(body: DeletePatchIn) -> dict:

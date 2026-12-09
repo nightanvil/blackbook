@@ -119,3 +119,35 @@ def test_delete_project_copies_its_files_into_projects_that_use_them(card: Path,
     assert not (card / "Projects" / "Song").exists()
     assert (other / "RC000002.wav").is_file()
     assert 'filename=".\\RC000002.wav"' in (other / "project.xml").read_text(encoding="utf-8-sig")
+
+
+def test_clear_folder_pads_keeps_samples_and_empty_pads() -> None:
+    from blackbook.folderops import clear_folder_pads
+
+    text = (
+        '<track type="samtrack"><cell type="samasst"><params filename="UserPatches\\OneShots\\X\\a.wav" samlen="10"/></cell>'
+        '<cell type="samasst"><params filename="UserPatches\\OneShots\\X\\" samlen="0"/></cell>'
+        '<cell type="samasst"><params filename=""/></cell>'
+        '<cell type="samasst"><params filename="UserPatches\\OneShots\\X\\" samlen="0"/></cell></track>'
+    )
+    new, count = clear_folder_pads(text)
+    assert count == 2
+    assert new.count('filename=""') == 3 and 'filename="UserPatches\\OneShots\\X\\a.wav" samlen="10"' in new
+
+
+def test_clear_folder_pads_endpoint(card: Path, tmp_path: Path) -> None:
+    user_patch(card)
+    song = card / "Projects" / "Song"
+    autosave = card / "Projects" / "Song - autosave"
+    shutil.copytree(song, autosave)
+    with client_for(card, tmp_path) as client:
+        listed = {p["name"]: p["folder_pads"] for p in client.get("/api/projects").json()}
+        assert listed["Song"] == 1 and listed["Song - autosave"] == 1
+        plan = client.post("/api/projects/clear-folder-pads", json={"names": ["Song"]}).json()
+        assert plan == {"projects": [{"name": "Song", "count": 1}, {"name": "Song - autosave", "count": 1}]}
+        assert "Mine\\\"" in (song / "project.xml").read_text(encoding="utf-8-sig")
+        client.post("/api/projects/clear-folder-pads", json={"apply": True})
+        assert client.post("/api/projects/clear-folder-pads", json={}).json() == {"projects": []}
+    for folder in (song, autosave):
+        text = (folder / "project.xml").read_text(encoding="utf-8-sig")
+        assert 'Mine\\"' not in text and text.count("UserPatches\\Loops\\Mine\\") == 3

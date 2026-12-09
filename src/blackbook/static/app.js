@@ -2776,12 +2776,21 @@ function renderProjectList() {
         p.missing.length
           ? metaIcon("wave", String(p.missing.length), "err", "Missing samples:\n" + p.missing.join("\n"))
           : el("span"),
+        p.folder_pads
+          ? el("span", { class: "pc-mi warn", title: `${p.folder_pads} empty pad${p.folder_pads > 1 ? "s are" : " is"} stored as a patch folder. Pack on the device stops there. Fix Pack above the list cleans them up.` }, "Pack")
+          : el("span"),
         el("span", { class: "pc-ago", title: "Last changed " + new Date(p.modified * 1000).toLocaleString() }, fmtAgo(p.modified))));
   }));
   if (!projects.length) {
     wrap.append(el("p", { class: "muted", style: "padding:12px" }, (state.projects || []).length ? "No project matches." : "No projects on the card."));
   }
+  const blocked = (state.projects || []).filter((p) => p.folder_pads).length;
+  const fix = document.getElementById("proj-fixpack");
+  fix.hidden = !blocked;
+  fix.title = `${blocked} project${blocked === 1 ? " has" : "s have"} empty pads stored as a patch folder. Pack on the device stops at them. Click to clean them up in all projects.`;
 }
+
+document.getElementById("proj-fixpack").addEventListener("click", (ev) => busyWhile(ev.currentTarget, () => clearFolderPads(null)));
 
 ["proj-search", "proj-sort", "proj-type", "proj-autosave", "proj-missing"].forEach((id) =>
   document.getElementById(id).addEventListener("input", renderProjectList));

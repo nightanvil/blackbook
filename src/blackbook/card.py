@@ -63,6 +63,7 @@ class ProjectSummary:
     tempo: int = 0
     modified: float = 0.0  # mtime of project.xml
     tracks: list[dict] = field(default_factory=list)  # position, type and name per track
+    folder_pads: int = 0  # empty pads stored as a bare folder, Pack on the device stops at them
 
 
 class Card:
@@ -159,6 +160,13 @@ class Card:
                 for p in root.iter("params")
                 if p.get("filename") and not p.get("filename", "").endswith("\\")
             ]
+            folder_pads = sum(
+                1
+                for cell in root.iter("cell")
+                if cell.get("type") == "samasst"
+                for params in cell.findall("params")
+                if params.get("filename", "").endswith("\\")
+            )
             missing: list[str] = []
             used_local: set[str] = set()
             for ref in refs:
@@ -197,6 +205,7 @@ class Card:
                     references=len(refs),
                     missing=sorted(set(missing)),
                     unused=unused,
+                    folder_pads=folder_pads,
                 )
             )
         return result

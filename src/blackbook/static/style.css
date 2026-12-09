@@ -569,11 +569,13 @@ details.events input[type=search] { width: 100%; margin: 4px 0 6px; padding: 3px
 .pc-slot.empty { border-top-color: #2a2d31; background: color-mix(in srgb, #000 40%, var(--panel)); }
 .pc-slot .bb-icon { margin: 0; color: #e8e8e8; }
 .pc-slot .bb-icon svg { width: 15px; height: 15px; }
-.pc-meta { display: grid; grid-template-columns: 52px 44px 44px 1fr; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.pc-meta { display: grid; grid-template-columns: 52px 44px 44px 36px 1fr; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .pc-mi { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
 .pc-mi .mi { display: inline-flex; }
 .pc-mi .mi svg { width: 13px; height: 13px; }
 .pc-mi.err { color: var(--err); font-weight: 600; }
+.pc-mi.warn { color: var(--warn); font-weight: 600; }
+#proj-fixpack { margin-left: auto; }
 .pc-ago { text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 /* Project detail: tracks and sequencer */

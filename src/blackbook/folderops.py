@@ -70,6 +70,28 @@ def rewrite(
     return "".join(pieces), count
 
 
+def clear_folder_pads(text: str) -> tuple[str, int]:
+    """Set every empty pad stored as a bare folder (`...\\`) to filename="".
+
+    The device stores the empty pads of a patch it loads into a project as the patch folder, and Pack on
+    the device stops at the first of them. With an empty filename Pack runs through.
+    """
+    pieces: list[str] = []
+    last = 0
+    count = 0
+    for cell in SAMASST_CELL.finditer(text):
+        params = PARAMS.search(cell.group())
+        if params is None or not parse_attrs(params.group()).get("filename", "").endswith("\\"):
+            continue
+        cell_text = cell.group()[: params.start()] + set_attrs(params.group(), {"filename": ""}) + cell.group()[params.end():]
+        pieces.append(text[last:cell.start()])
+        pieces.append(cell_text)
+        last = cell.end()
+        count += 1
+    pieces.append(text[last:])
+    return "".join(pieces), count
+
+
 def moved_reference(filename: str, target: str, old_folder: str, new_folder: str) -> str:
     """The reference after the folder old_folder became new_folder; the part below the folder keeps its case."""
     below = len(target.split("/")) - len(old_folder.strip("/").split("/"))
