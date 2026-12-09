@@ -25,6 +25,8 @@ CHUNK = 1 << 20
 _hash_cache: dict[tuple[str, int, int], str] = {}
 # Persistent cache (wavcache.WavCache) set by the server; hashes survive a restart there
 store = None
+# Called with the path of the metadata file before it is written (the server copies it to the local backup)
+before_save = None
 
 
 def audio_hash(path: Path) -> str:
@@ -151,6 +153,8 @@ class SampleMeta:
         return samples if isinstance(samples, dict) else {}
 
     def save(self, samples: dict[str, dict]) -> None:
+        if before_save is not None and self.path.is_file():
+            before_save(self.path)
         body = json.dumps({"version": 1, "samples": dict(sorted(samples.items()))}, indent=1, ensure_ascii=False)
         tmp = self.path.with_name(self.path.name + ".blackbook-tmp")
         tmp.write_text(body + "\n", encoding="utf-8")

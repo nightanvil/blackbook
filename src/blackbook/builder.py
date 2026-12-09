@@ -662,7 +662,13 @@ def plan_multisample(card: Card, spec: MultisampleSpec, base: Base | None = None
                     "filename", "").casefold() == item.source.name.casefold()), None)
                 item.cell = match
         for item in ordered:
+            if item.cell is not None and not 0 <= item.cell < len(base_cells):
+                errors.append(f"a zone points to cell {item.cell}, the patch has {len(base_cells)} zones")
+                continue
             if item.cell is None or item.cell in keep:
+                if item.source is None:
+                    errors.append("a zone without a sample cannot be added")
+                    continue
                 add.append(full_values(item))
                 continue
             old = base_cells[item.cell].attrs.get("filename", "")
@@ -686,7 +692,7 @@ def plan_multisample(card: Card, spec: MultisampleSpec, base: Base | None = None
             xml = patchedit.set_track_params(xml, {"cellname": spec.name})
             # A copy needs the files of the zones that stay in the template folder
             for item in ordered:
-                if item.source is None:
+                if item.source is None and item.cell is not None and 0 <= item.cell < len(base_cells):
                     errors.append(f"{base_cells[item.cell].attrs.get('filename', '?')}: the sample is missing, a copy cannot be complete")
         xml_bom = base.has_bom
 

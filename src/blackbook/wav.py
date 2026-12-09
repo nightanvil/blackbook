@@ -123,10 +123,11 @@ def read_info(path: Path) -> WavInfo:
     )
 
 
-def read_audio(path: Path, info: WavInfo | None = None, max_frames: int | None = None) -> tuple[np.ndarray, int]:
+def read_audio(path: Path, info: WavInfo | None = None, max_frames: int | None = None, exact: bool = False) -> tuple[np.ndarray, int]:
     """Return audio as float32 array with shape (frames, channels) and the sample rate.
 
-    max_frames reads only the start of the file.
+    max_frames reads only the start of the file. exact gives 32 bit PCM as float64, whose
+    mantissa holds every 32 bit value, so writing it back gives the same bytes.
     """
     info = info or read_info(path)
     frames = info.frames if max_frames is None else min(info.frames, max(0, max_frames))
@@ -151,7 +152,7 @@ def read_audio(path: Path, info: WavInfo | None = None, max_frames: int | None =
             ints = np.where(ints & 0x800000, ints - 0x1000000, ints)
             data = ints.astype(np.float32) / 8388608.0
         elif info.bits == 32:
-            data = np.frombuffer(raw, dtype="<i4").astype(np.float32) / 2147483648.0
+            data = np.frombuffer(raw, dtype="<i4").astype(np.float64 if exact else np.float32) / 2147483648.0
         else:
             raise WavError(f"unsupported PCM width {info.bits}")
     else:

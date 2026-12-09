@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from blackbook import builder, padparams, patchedit, projectseq
 from blackbook.backup import Backup
 from blackbook.card import Card
-from blackbook.mapping import automap
+from blackbook.mapping import Zone, automap
 from blackbook.server import create_app
 
 from .conftest import make_wav
@@ -209,3 +209,18 @@ def test_project_multisample_track(card: Path, tmp_path: Path) -> None:
         client.put("/api/project/sequences", json={"name": "Keys", "tracks": [{"index": 0, "pads": pads}]}).raise_for_status()
         text = (project / "project.xml").read_text(encoding="utf-8-sig")
         assert len(patchedit.zone_cells(text)) == 1
+
+
+def test_zones_without_a_file_and_bad_cells_give_errors_not_crashes(tmp_path: Path) -> None:
+    from blackbook import templates
+
+    folder = tmp_path / "UserPatches" / "SampInst" / "M"
+    folder.mkdir(parents=True)
+    zone = {"filename": "gone.wav", "rootnote": 60, "keyrangebottom": 0, "keyrangetop": 127, "velrangetop": 128}
+    (folder / "patch.xml").write_text(templates.multisample_patch({"cellname": "M"}, {}, [zone]))
+    base = builder.Base.load(folder, "edit")
+    twice = [builder.MultisampleZone(None, Zone("", 60, 0, 127), cell=0), builder.MultisampleZone(None, Zone("", 60, 0, 127), cell=0)]
+    outside = [builder.MultisampleZone(None, Zone("", 60, 0, 127), cell=5)]
+    for zones in (twice, outside):
+        plan = builder.plan_multisample(Card(tmp_path), builder.MultisampleSpec("M", [], zones), base)
+        assert plan.errors

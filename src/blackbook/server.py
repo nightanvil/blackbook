@@ -681,6 +681,13 @@ def create_app(
     # Format, hash and small waveform per WAV, next to the settings, so tests stay in their own folder
     wav_cache = wavcache.WavCache(settings.SETTINGS_PATH.parent / "cache" / "wavcache.json")
     samplemeta.store = wav_cache
+
+    def backup_meta(path: Path) -> None:
+        # The first version of this session goes to the local backup folder, like every changed card file
+        if path.resolve().is_relative_to(backup.card_root.resolve()):
+            backup.save(path)
+
+    samplemeta.before_save = backup_meta
     progress: dict = {"active": False, "what": "", "step": "", "done": 0, "total": 0}
 
     @app.middleware("http")
@@ -1331,6 +1338,8 @@ def create_app(
         for xml_path, _data, _count, _kind in updates:
             backup.save(xml_path)
         backup.save(path)
+        if target.exists() and target.name.casefold() != path.name.casefold():
+            raise OSError(f"{target.name} already exists")
         # Through a temporary name, so a change of upper and lower case works on FAT32 and exFAT
         temp = path.with_name(path.name + ".blackbook-rename")
         path.rename(temp)
@@ -1719,7 +1728,8 @@ def create_app(
         """New text of every XML that uses old_path when it points to new_path instead, and the XML
         files that stay as they are (factory patches, patches whose sample would leave their folder)."""
         old_rel = card.relative(old_path)
-        same_folder = old_path.parent == new_path.parent
+        # FAT32 and exFAT ignore case; a missing file's folder comes casefolded from its reference
+        same_folder = str(old_path.parent).casefold() == str(new_path.parent).casefold()
         root_reference = join_reference(*new_path.relative_to(card.root).parts)
         updates: list[tuple[Path, bytes, int, str]] = []
         skipped: list[str] = []
@@ -1750,6 +1760,20 @@ def create_app(
         items = samplemeta.SampleMeta(card.root).attach(samplelib.sample_index(card.root, include_factory=True, cache=wav_cache))
         return [i for i in items if i["name"].casefold() == wanted]
 
+    def card_case(rel: str, name: str) -> str:
+        """rel (casefolded, as reference_target gives it) with the case of the folders on the card and
+        name as the last part."""
+        parts = rel.split("/")
+        current = card.root
+        out: list[str] = []
+        for part in parts[:-1]:
+            found = None
+            if current.is_dir():
+                found = next((c.name for c in current.iterdir() if c.name.casefold() == part), None)
+            out.append(found or part)
+            current = current / out[-1]
+        return "/".join([*out, name])
+
     @app.post("/api/project/relink-missing")
     def project_relink_missing(body: RelinkMissingIn) -> dict:
         """Point a sample reference whose file is gone to another WAV on the card. Every patch and project
@@ -1762,7 +1786,7 @@ def create_app(
         existing = resolve_sample_reference(card.root, body.filename, (card.root / xml_rel).parent)
         if existing is not None and existing.is_file():
             raise HTTPException(409, "the file is on the card, nothing is missing")
-        old_rel = reference_target(body.filename, xml_rel)
+        old_rel = card_case(reference_target(body.filename, xml_rel), body.filename.replace("\\", "/").rsplit("/", 1)[-1])
         old_path = card.root / old_rel
         new_path, new_rel = card_wav(body.target)
         updates, skipped = relink_plan(old_path, new_path)
@@ -1791,6 +1815,8 @@ def create_app(
             raise HTTPException(409, "card not connected")
         plan: list[dict] = []
         work: list[tuple[Path, str, list, bool, str]] = []
+        # Names given to copies in this merge: two copies in one folder never get the same name
+        claimed: set[str] = set()
         for group in body.groups:
             keep_path, keep_rel = card_wav(group.keep)
             keep_hash = samplemeta.audio_hash(keep_path)
@@ -1806,8 +1832,11 @@ def create_app(
                 deletable = body.delete_unused and not left and not overwrite_block(rel)
                 rename_to = None
                 if body.align and not deletable and not overwrite_block(rel) and path.name.casefold() != keep_path.name.casefold():
-                    clash = any(p.name.casefold() == keep_path.name.casefold() for p in path.parent.iterdir())
+                    wanted = str(path.parent / keep_path.name).casefold()
+                    clash = wanted in claimed or any(p.name.casefold() == keep_path.name.casefold() for p in path.parent.iterdir())
                     rename_to = None if clash else keep_path.name
+                    if rename_to:
+                        claimed.add(wanted)
                 plan.append({
                     "path": rel,
                     "keep": keep_rel,
@@ -2223,7 +2252,12 @@ def create_app(
             xml_path = folder / "project.xml"
             if not xml_path.is_file():
                 continue
-            text = xml_path.read_bytes().decode("utf-8-sig", errors="replace")
+            try:
+                text = xml_path.read_bytes().decode("utf-8-sig")
+            except UnicodeDecodeError:
+                # Writing back a text read with replacements would change bytes blackbook does not know
+                log.warning("%s is not valid UTF-8, empty pads not cleaned up", xml_path)
+                continue
             new_text, count = folderops.clear_folder_pads(text)
             if count:
                 changes.append((folder.name, new_text, count))

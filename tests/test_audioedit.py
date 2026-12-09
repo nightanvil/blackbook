@@ -378,3 +378,27 @@ def test_existing_smpl_keeps_its_header_and_gets_the_loop(tmp_path: Path) -> Non
     i = out.find(b"smpl")
     assert struct.unpack_from("<I", out, i + 8 + 12)[0] == 48
     assert smpl_loops(src) == [(100, 2000)] and out.count(b"smpl") == 1
+
+
+def test_32_bit_pcm_stays_bit_identical_and_64_bit_float_is_refused_at_open(tmp_path: Path) -> None:
+    import struct
+
+    values = np.array([123456789, -987654321, 2147483647, -2147483648, 1, 0], dtype="<i4")
+    payload = values.tobytes()
+    fmt = struct.pack("<HHIIHH", 1, 1, 48000, 48000 * 4, 4, 32)
+    body = b"WAVE" + b"fmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", len(payload)) + payload
+    path = tmp_path / "p32.wav"
+    path.write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+    editor = audioedit.Editor()
+    session = editor.open(path, "test")
+    editor.set_markers(session, [2], None)
+    audioedit.rewrite_wav(path, session)
+    data = path.read_bytes()
+    assert data[data.index(b"data") + 8:][: len(payload)] == payload
+
+    f64 = np.zeros(4, dtype="<f8").tobytes()
+    fmt = struct.pack("<HHIIHH", 3, 1, 48000, 48000 * 8, 8, 64)
+    body = b"WAVE" + b"fmt " + struct.pack("<I", 16) + fmt + b"data" + struct.pack("<I", len(f64)) + f64
+    (tmp_path / "f64.wav").write_bytes(b"RIFF" + struct.pack("<I", len(body)) + body)
+    with pytest.raises(audioedit.EditError, match="cannot be edited"):
+        editor.open(tmp_path / "f64.wav", "test")

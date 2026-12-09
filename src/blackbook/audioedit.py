@@ -1,6 +1,6 @@
 """Destructive WAV editing with undo: sessions hold the audio in memory until it is saved.
 
-Audio is kept as float32 with shape (frames, channels). PCM is scaled by 2^(bits-1) in both directions,
+Audio is kept as float32 with shape (frames, channels), 32 bit PCM as float64. PCM is scaled by 2^(bits-1) in both directions,
 so samples that are not touched by an edit are written back bit-identical.
 """
 
@@ -96,11 +96,11 @@ class Editor:
     def open(self, path: Path, source: str) -> Session:
         try:
             info = read_info(path)
-            data, rate = read_audio(path, info)
+            if info.format_tag not in (FORMAT_PCM, FORMAT_FLOAT) or info.bits not in ((32,) if info.is_float else (16, 24, 32)):
+                raise EditError(f"{path.name}: {info.describe()} cannot be edited, supported are 16, 24 and 32 bit PCM and 32 bit float")
+            data, rate = read_audio(path, info, exact=True)
         except (WavError, OSError) as exc:
             raise EditError(str(exc)) from exc
-        if info.format_tag not in (FORMAT_PCM, FORMAT_FLOAT) or (not info.is_float and info.bits not in (16, 24, 32)):
-            raise EditError(f"{path.name}: {info.describe()} cannot be edited, supported are 16, 24 and 32 bit")
         frames = len(data)
         markers = sorted({c for c in info.cues if 0 <= c < frames})
         loop = info.loop if info.loop and 0 <= info.loop[0] < info.loop[1] <= frames else None

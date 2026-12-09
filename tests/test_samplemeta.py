@@ -322,3 +322,30 @@ def test_requests_from_other_sites_and_paths_with_dots_are_refused(card: Path, t
         before = sorted(p.name for p in kit.iterdir())
         assert client.post("/api/patch/delete", json={"ref": "UserPatches\\..\\Patches\\OneShots\\Kit A", "apply": True}).status_code == 403
         assert sorted(p.name for p in kit.iterdir()) == before
+
+
+def test_relink_missing_in_the_same_folder_keeps_the_reference_relative(card: Path, tmp_path: Path) -> None:
+    xml = card / "Projects" / "Song" / "project.xml"
+    xml.write_text(xml.read_text(encoding="utf-8-sig").replace(".\\RC000001.wav", ".\\Gone.wav"), encoding="utf-8")
+    make_wav(card / "Projects" / "Song" / "New.wav")
+    with client_for(card, tmp_path) as client:
+        body = {"project": "Song", "filename": ".\\Gone.wav", "target": "card:Projects/Song/New.wav", "apply": True}
+        done = client.post("/api/project/relink-missing", json=body).json()
+        assert done["path"] == "Projects/Song/Gone.wav"
+        assert 'filename=".\\New.wav"' in xml.read_text(encoding="utf-8-sig")
+
+
+def test_merge_never_gives_two_copies_the_same_name(card: Path, tmp_path: Path) -> None:
+    import shutil
+
+    folder = card / "UserPatches" / "OneShots" / "Mine"
+    folder.mkdir(parents=True)
+    for name in ("A.wav", "A2.wav"):
+        shutil.copyfile(card / "Samples" / "Pack" / "BD.wav", folder / name)
+    with client_for(card, tmp_path) as client:
+        group = {"keep": "card:Samples/Pack/BD.wav", "replace": ["card:UserPatches/OneShots/Mine/A.wav", "card:UserPatches/OneShots/Mine/A2.wav"]}
+        body = {"groups": [group], "delete_unused": False, "align": True}
+        plan = client.post("/api/samples/merge", json=body).json()["plan"]
+        assert sorted(str(p["rename"]) for p in plan) == ["BD.wav", "None"]
+        client.post("/api/samples/merge", json={**body, "apply": True})
+        assert sorted(p.name for p in folder.iterdir()) == ["A2.wav", "BD.wav"]
