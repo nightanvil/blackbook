@@ -6,6 +6,7 @@ of its device, Samples/<DEVICE>/ by default. The browser builds the name; the se
 
 from __future__ import annotations
 
+import math
 import re
 
 from . import settings
@@ -100,7 +101,8 @@ def prefix(fields: dict, use_bpm: bool) -> str:
     if tags:
         parts.append(tags[0])
     if use_bpm and fields.get("bpm"):
-        parts.append(f"{round(float(fields['bpm']))}BPM")
+        # Half up, as Math.round in the name dialog of the browser
+        parts.append(f"{math.floor(float(fields['bpm']) + 0.5)}BPM")
     if fields.get("key"):
         parts.append(fields["key"])
     return "_".join(p for p in parts if p)

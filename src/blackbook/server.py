@@ -1361,9 +1361,11 @@ def create_app(
             path = path.resolve()
             if not path.is_dir():
                 raise HTTPException(400, f"{path}: folder not found")
-            for inner, outer in ((path, phys.root), (path, card.root), (phys.root, path), (card.root, path)):
-                if inner == outer or inner.is_relative_to(outer):
-                    raise HTTPException(400, f"{path}: the card, the clone and folders that hold them cannot be a library")
+            # The backup folder holds the snapshots and the clone of the card
+            guarded = [phys.root, card.root] + ([snapshots.repo.target.resolve()] if snapshots.repo is not None else [])
+            for root in guarded:
+                if path == root or path.is_relative_to(root) or root.is_relative_to(path):
+                    raise HTTPException(400, f"{path}: the card, the backup folder with the clone and folders that hold them cannot be a library")
             if str(path) not in clean and path not in sources.fixed:
                 clean.append(str(path))
         settings.set_value("libraries", clean)

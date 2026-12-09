@@ -299,3 +299,8 @@ def test_library_folders_are_read_compared_and_copied(card: Path, tmp_path: Path
         assert client.get("/api/library/lib1/samples").json()["items"][1]["on_card"] == ["Samples/TR8/BD_TR8_001.wav"]
     # The library itself is never changed
     assert {p: p.read_bytes() for p in collection.rglob("*") if p.is_file()} == before
+
+
+def test_tempo_in_names_rounds_half_up_like_the_browser() -> None:
+    assert naming.prefix({"type": "LOOP", "device": "TR8", "bpm": 92.5}, True) == "LOOP_TR8_93BPM"
+    assert naming.prefix({"type": "LOOP", "device": "TR8", "bpm": 93.5}, True) == "LOOP_TR8_94BPM"

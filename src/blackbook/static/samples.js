@@ -7,7 +7,7 @@ const lib = {
   cardItems: null, // samples of the card while a library is shown, for the numbers of new names
   items: null,
   factory: false,
-  loading: false,
+  loadToken: 0, // the newest load; an older one that ends later is dropped
   folder: "", // selected folder in the tree, "" for all
   open: new Set(["Projects", "Samples", "UserPatches"]),
   sel: new Set(), // sources of the selected rows
@@ -54,23 +54,22 @@ function applySource() {
 async function loadLibrarySamples(force) {
   const list = $("smp-list");
   if (lib.items && !force) { renderSamples(); return; }
-  if (lib.loading) return;
-  lib.loading = true;
+  const token = ++lib.loadToken;
   const current = lib.libraries.find((l) => l.id === lib.source);
   list.replaceChildren(el("p", { class: "muted", style: "padding:12px" }, `Reading ${current ? current.path : "the folder"} ... The first time takes a while for a large folder.`));
   try {
     const [found] = await Promise.all([api("GET", `/api/library/${lib.source}/samples`), loadScheme(),
       lib.cardItems ? null : api("GET", "/api/samples").then((items) => { lib.cardItems = items; }).catch(() => {})]);
+    if (token !== lib.loadToken) return;
     lib.items = found.items;
     lib.peaks.clear();
     lib.sel.clear();
     if (current) lib.open.add(current.name);
   } catch (err) {
+    if (token !== lib.loadToken) return;
     lib.items = null;
     list.replaceChildren(el("p", { class: "err", style: "padding:12px" }, err.message));
     return;
-  } finally {
-    lib.loading = false;
   }
   renderSamples();
 }
@@ -80,11 +79,12 @@ async function loadSamples(force = false) {
   const list = $("smp-list");
   const wantFactory = $("smp-factory").checked;
   if (lib.items && !force && lib.factory === wantFactory) { renderSamples(); return; }
-  if (lib.loading) return;
-  lib.loading = true;
+  const token = ++lib.loadToken;
   if (!lib.items) list.replaceChildren(el("p", { class: "muted", style: "padding:12px" }, "Reading the card ..."));
   try {
-    [lib.items] = await Promise.all([api("GET", "/api/samples" + (wantFactory ? "?factory=true" : "")), loadScheme()]);
+    const [items] = await Promise.all([api("GET", "/api/samples" + (wantFactory ? "?factory=true" : "")), loadScheme()]);
+    if (token !== lib.loadToken) return;
+    lib.items = items;
     lib.cardItems = lib.items;
     lib.factory = wantFactory;
     lib.dupes = null;
@@ -92,11 +92,11 @@ async function loadSamples(force = false) {
     const present = new Set(lib.items.map((s) => s.source));
     lib.sel = new Set([...lib.sel].filter((s) => present.has(s)));
     if ($("smp-dupes").checked) await loadDupes();
+    if (token !== lib.loadToken) return;
   } catch (err) {
+    if (token !== lib.loadToken) return;
     list.replaceChildren(el("p", { class: "err", style: "padding:12px" }, err.message));
     return;
-  } finally {
-    lib.loading = false;
   }
   fillFilters();
   renderSamples();
@@ -252,7 +252,7 @@ function renderSamples() {
   }[sort];
   items.sort(by);
   const shown = items.slice(0, 1000);
-  if (lib.source !== "card") { renderLibrary(list, items, shown); return; }
+  if (lib.source !== "card") { renderLibraryRows(list, items, shown); return; }
   const unused = items.filter((s) => !s.uses.length && !s.factory).length;
   const selectable = shown.filter((s) => !s.factory);
   const allOn = selectable.length > 0 && selectable.every((s) => lib.sel.has(s.source));
@@ -296,7 +296,7 @@ function renderSamples() {
 }
 
 // Rows of a sample folder on the computer: play, info, copy onto the card; nothing there is changed
-function renderLibrary(list, items, shown) {
+function renderLibraryRows(list, items, shown) {
   const current = lib.libraries.find((l) => l.id === lib.source);
   const onCard = items.filter((s) => s.on_card.length).length;
   const rows = [];
@@ -345,6 +345,20 @@ function libraryInfoPanel(s) {
       el("button", { class: "small primary", disabled: s.frames == null, onclick: () => namingDialog(s, "copy") }, "Copy to card ...")));
 }
 
+// The roots of the sample browser in Build follow the library folders
+async function refreshBrowserRoots() {
+  try { state.roots = (await api("GET", "/api/info")).roots; } catch (_) { return; }
+  const select = document.getElementById("br-root");
+  if (!select) return;
+  const label = (r) => (r.id === "card" ? "Card" : r.id === "inbox" ? "Inbox" : r.path);
+  const before = select.value;
+  const beforePath = select.selectedOptions[0] ? select.selectedOptions[0].textContent : "";
+  select.replaceChildren(...state.roots.map((r) => el("option", { value: r.id }, label(r))));
+  const same = state.roots.find((r) => r.id === before && label(r) === beforePath);
+  select.value = same ? before : "card";
+  if (!same) select.dispatchEvent(new Event("change"));
+}
+
 // Sample folders on the computer; blackbook only reads them
 async function librariesDialog() {
   await loadLibraries();
@@ -368,7 +382,16 @@ async function librariesDialog() {
         try { await api("PUT", "/api/libraries", { paths }); } catch (err) { toast(err.message, true); return; }
         done(true);
         toast("Library folders saved");
+        // The ids lib1, lib2 ... follow the order of the list and can point to other folders now
+        const wasLibrary = lib.source !== "card";
         await loadLibraries();
+        if (wasLibrary) {
+          lib.items = null;
+          lib.folder = "";
+          lib.info = null;
+          loadSamples(true);
+        }
+        refreshBrowserRoots();
       }) }, "Save"));
   };
   return smpDialog(render);
@@ -670,7 +693,7 @@ async function namingDialog(s, mode) {
   let analysis = null;
   let identical = null; // files with the same audio, shown before a copy
   let addingDevice = false;
-  const titles = { copy: "Copy to library", rename: "Rename sample", info: "Sample info" };
+  const titles = { copy: s.library ? "Copy to card" : "Copy to the sample library", rename: "Rename sample", info: "Sample info" };
   const action = { copy: "Copy", rename: "Rename", info: "Save info" }[mode];
   const body = $("smp-dialog-body");
   const actions = $("smp-dialog-actions");
