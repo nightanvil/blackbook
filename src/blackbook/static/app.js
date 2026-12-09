@@ -1049,6 +1049,7 @@ async function uploadFiles(files, root, path) {
     }
     sources.push((await response.json()).source);
   }
+  try { await api("POST", "/api/import/done", { root, path }); } catch (err) { toast(err.message, true); }
   toast(`Imported ${sources.length} of ${files.length} files`);
   return sources;
 }
@@ -3522,11 +3523,18 @@ function renderBackupBanner(info) {
   const banner = document.getElementById("backup-banner");
   const show = state.physPresent && !info.backup_ready && !info.first_start && !state.backupBannerDismissed && !state.backupBusy;
   banner.hidden = !show;
-  const key = show ? `${info.git_available}|${info.suggested_backup}` : "";
+  const key = show ? `${info.git_available}|${info.suggested_backup}|${info.backup_unreachable}` : "";
   if (!show || banner.dataset.key === key) return;
   banner.dataset.key = key;
   const later = el("button", { class: "small", onclick: () => { state.backupBannerDismissed = true; banner.hidden = true; } }, "Later");
-  if (info.git_available) {
+  if (info.backup_unreachable) {
+    // A backup folder is set, but its drive is gone: blackbook does not write to the card without it
+    fill(banner,
+      el("span", { class: "grow" }, el("strong", {}, "The backup folder cannot be reached. "), el("code", {}, info.backup_unreachable),
+        " Connect its drive. Until then blackbook does not change the card, because nothing could be undone."),
+      el("button", { class: "small", onclick: chooseBackupFolder }, "Other folder"),
+      later);
+  } else if (info.git_available) {
     fill(banner,
       el("span", { class: "grow" }, el("strong", {}, "Your card is not backed up yet. "), "blackbook can keep snapshots of the card in ", el("code", {}, info.suggested_backup), "."),
       el("button", { class: "primary small", onclick: () => setBackupFolder(info.suggested_backup) }, "Set up backup"),

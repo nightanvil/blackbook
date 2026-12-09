@@ -160,10 +160,14 @@ def snapshot(argv: list[str]) -> None:
     card = Path(args.card)
     if not card.is_dir():
         sys.exit(f"card not found: {card}")
+    repo = SnapshotRepo(target)
     try:
-        commit = SnapshotRepo(target).snapshot(card, args.message)
+        commit = repo.snapshot(card, args.message)
     except SnapshotError as exc:
         sys.exit(f"snapshot failed: {exc}")
+    finally:
+        # The instance lock of the snapshot would block a blackbook started afterwards
+        repo.release()
     if commit is None:
         print("no changes since the last snapshot")
     else:

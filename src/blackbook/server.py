@@ -106,6 +106,9 @@ CARD_WRITES = {
     "/api/project/change-patch": "changing a patch in a project",
     "/api/project/save-patch": "saving a track as a patch",
     "/api/project/sequences": "saving a project",
+    "/api/import/prepare": "importing samples",
+    "/api/import": "importing a sample",
+    "/api/import/done": "importing samples",
     "/api/sample/rename": "renaming a sample",
     "/api/sample/delete": "deleting a sample",
     "/api/sample/relink": "replacing a sample",
@@ -132,6 +135,11 @@ def card_write(path: str) -> str | None:
     if path.startswith("/api/audio-edit/") and path.endswith("/write"):
         return "writing an edited sample"
     return CARD_WRITES.get(path)
+
+BACKUP_UNREACHABLE = (
+    "the backup folder {target} cannot be reached, for example because its drive is not connected."
+    " Connect it, or choose another backup folder in the Backup view"
+)
 
 DAMAGED_XML = (
     "{name} is empty or damaged. This happens when the card is removed before a save has reached it."
@@ -530,10 +538,17 @@ class SnapshotService:
         else:
             self.event(f"{reason}: no changes since the last snapshot, no snapshot created")
 
+    def unreachable(self) -> bool:
+        """A backup folder is set but cannot be used, for example a drive that is not connected."""
+        return self.repo is not None and not self.repo.initialized
+
     def before_write(self, what: str, force: bool = False) -> None:
         repo = self.repo
-        if repo is None or not repo.initialized or (self.on_clone and not force):
+        if repo is None or (self.on_clone and not force):
             return
+        if not repo.initialized:
+            # Without the snapshot the write would not be undoable; the drive may just be unplugged
+            raise SnapshotError(BACKUP_UNREACHABLE.format(target=repo.target))
         if repo.config().snapshot_before_write:
             # A failing snapshot blocks the write
             reason = f"Before {what}"
@@ -859,6 +874,13 @@ def create_app(
             snapshots.before_write(f"importing into {body.path.strip('/')}")
         return {"folder": str(folder)}
 
+    @app.post("/api/import/done")
+    def import_done(body: ImportPrepareIn) -> dict:
+        """End of an import of several files: the snapshot after the write."""
+        if body.root == "card":
+            snapshots.after_write(f"importing into {body.path.strip('/')}")
+        return {"ok": True}
+
     @app.post("/api/import")
     async def import_file(request: Request, root: str, name: str, path: str = "") -> dict:
         folder = import_folder(root, path)
@@ -918,6 +940,7 @@ def create_app(
             "backup": str(backup.dir),
             "commit": started_commit,
             "backup_ready": bool(snapshots.repo and snapshots.repo.initialized),
+            "backup_unreachable": str(snapshots.repo.target) if snapshots.unreachable() else None,
             "first_start": not settings.get("welcome_done", False),
             "version": updater.__version__,
             "dev_checkout": updater.is_git_checkout(),

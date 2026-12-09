@@ -11,7 +11,7 @@ def test_scripts_share_no_top_level_names() -> None:
     """All scripts run in one global scope; a second declaration silently replaces the first."""
     names: Counter[str] = Counter()
     where: dict[str, list[str]] = {}
-    pattern = re.compile(r"^(?:async\s+)?(?:function\s*\*?\s*([A-Za-z_$][\w$]*)|(?:const|let|var|class)\s+([A-Za-z_$][\w$]*))", re.M)
+    pattern = re.compile(r"^(?:async\s+)?(?:function\s*\*?\s*([A-Za-z_$][\w$]*)|(?:const|let|var|class)\s+([A-Za-z_$][\w$]*))", re.MULTILINE)
     for script in sorted(STATIC.glob("*.js")):
         for match in pattern.finditer(script.read_text(encoding="utf-8")):
             name = match.group(1) or match.group(2)

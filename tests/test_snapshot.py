@@ -382,3 +382,46 @@ def test_sample_info_is_backed_up_with_an_old_configuration(card: Path, repo: Sn
     (card / samplemeta.META_NAME).write_text('{"version": 1, "samples": {}}', encoding="utf-8")
     repo.snapshot(card, "First")
     assert samplemeta.META_NAME in repo.files_at("HEAD")
+
+
+def test_write_is_refused_while_the_backup_folder_is_unreachable(card: Path, tmp_path: Path, monkeypatch) -> None:
+    import shutil
+
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
+    with TestClient(create_app(card, [], tmp_path / "copies")) as client:
+        assert client.put("/api/backup/target", json={"path": str(tmp_path / "bk")}).json()["initialized"] is True
+        # The drive of the backup folder is gone
+        shutil.move(tmp_path / "bk", tmp_path / "unplugged")
+        assert client.get("/api/info").json()["backup_unreachable"] == str((tmp_path / "bk").resolve())
+        body = {"type": "oneshot", "name": "Kit", "tags": [], "pads": [{"slot": 0, "source": "card:Samples/Pack/BD.wav"}]}
+        refused = client.post("/api/build/apply", json=body)
+        assert refused.status_code == 409 and "cannot be reached" in refused.json()["detail"]
+        assert not (card / "UserPatches" / "OneShots" / "Kit").exists()
+
+        shutil.move(tmp_path / "unplugged", tmp_path / "bk")
+        assert client.get("/api/info").json()["backup_unreachable"] is None
+        assert client.post("/api/build/apply", json=body).status_code == 200
+
+
+def test_import_into_the_card_takes_a_snapshot_after(card: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
+    with TestClient(create_app(card, [], tmp_path / "copies")) as client:
+        client.put("/api/backup/target", json={"path": str(tmp_path / "bk")})
+        assert client.post("/api/import/prepare", json={"root": "card", "path": "Samples/New"}).status_code == 200
+        data = (card / "Samples" / "Pack" / "BD.wav").read_bytes()
+        done = client.post("/api/import", params={"root": "card", "path": "Samples/New", "name": "a.wav"}, content=data,
+                           headers={"content-type": "application/octet-stream"})
+        assert done.json()["source"] == "card:Samples/New/a.wav"
+        client.post("/api/import/done", json={"root": "card", "path": "Samples/New"})
+        assert client.get("/api/backup/log").json()[0]["subject"].startswith("After importing into Samples/New")
+
+
+def test_settings_survive_a_damaged_file(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
+    settings.set_value("port", 9000)
+    settings.set_value("backup_target", "/x")
+    assert settings.load() == {"port": 9000, "backup_target": "/x"}
+    assert not (tmp_path / "settings.json.tmp").exists()
+    (tmp_path / "settings.json").write_text("{half")
+    assert settings.load() == {}
+    assert (tmp_path / "settings.json.damaged").read_text() == "{half"
