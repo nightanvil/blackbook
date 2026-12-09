@@ -149,7 +149,7 @@ If it says "command not found", install it with the command for your distributio
 1. Open the blackbook folder and double-click **`start.bat`**.
 2. If Windows shows "Windows protected your PC", click **More info**, then **Run anyway**. This appears because blackbook is not signed by a company.
 
-**macOS** (not tested, see [Tested systems](#tested-systems))
+**macOS** (works according to a user, see [Tested systems](#tested-systems))
 
 1. In the Finder, right-click **`start.command`**, choose **Open** and confirm. Later a double-click is enough.
 
@@ -232,9 +232,9 @@ The theme (dark or light) is stored in your browser.
 |---|---|
 | Linux | tested, including the update |
 | Windows | tested, including the update |
-| macOS | **not tested**, should work |
+| macOS | works according to a user report (December 2026), not tested by me |
 
-I have no Mac and cannot test blackbook on macOS. If you use a Mac, please try it and [tell me](https://github.com/nightanvil/blackbook/issues) whether it works, what went wrong, or that everything was fine. That helps everyone else on a Mac.
+I have no Mac and cannot test blackbook on macOS myself. A user reported that blackbook works on a Mac. If you use a Mac, please [tell me](https://github.com/nightanvil/blackbook/issues) what went wrong, or that everything was fine. That helps everyone else on a Mac.
 
 ## Feedback
 
