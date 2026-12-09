@@ -3695,7 +3695,52 @@ function showWelcome(info) {
 async function checkForUpdate() {
   let info;
   try { info = await api("GET", "/api/update/check"); } catch (_) { return; }
-  if (!info.available) return;
+  if (info.available) renderUpdateBanner(info);
+}
+
+// Inline Markdown of release notes as nodes: **bold**, `code`, [text](https://...) and <https://...>
+function notesInline(text) {
+  const nodes = [];
+  const pattern = /\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https:\/\/[^)\s]+)\)|<(https:\/\/[^>\s]+)>/g;
+  let last = 0;
+  for (const m of text.matchAll(pattern)) {
+    if (m.index > last) nodes.push(text.slice(last, m.index));
+    if (m[1] !== undefined) nodes.push(el("strong", {}, m[1]));
+    else if (m[2] !== undefined) nodes.push(el("code", {}, m[2]));
+    else {
+      const href = m[4] || m[5];
+      nodes.push(el("a", { href, target: "_blank", rel: "noopener noreferrer" }, m[3] || href));
+    }
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) nodes.push(text.slice(last));
+  return nodes;
+}
+
+// Release notes (Markdown from GitHub) as headings, lists and paragraphs; built as nodes, never as HTML
+function notesBlocks(markdown) {
+  const out = [];
+  let list = null;
+  let para = [];
+  const flush = () => {
+    if (para.length) out.push(el("p", {}, notesInline(para.join(" "))));
+    para = [];
+  };
+  for (const raw of markdown.replace(/\r\n?/g, "\n").split("\n")) {
+    const line = raw.trimEnd();
+    const heading = line.match(/^#{1,6}\s+(.*)$/);
+    const item = line.match(/^\s*[-*]\s+(.*)$/);
+    if (heading) { flush(); list = null; out.push(el("h4", {}, notesInline(heading[1]))); }
+    else if (item) { flush(); if (!list) { list = el("ul"); out.push(list); } list.append(el("li", {}, notesInline(item[1]))); }
+    else if (!line.trim()) { flush(); list = null; }
+    else if (list && /^\s+/.test(raw)) list.lastChild.append(" ", ...notesInline(line.trim()));
+    else { list = null; para.push(line.trim()); }
+  }
+  flush();
+  return out;
+}
+
+function renderUpdateBanner(info) {
   const banner = document.getElementById("update-banner");
   if (info.mode === "git") {
     fill(banner,
@@ -3704,7 +3749,13 @@ async function checkForUpdate() {
   } else {
     fill(banner,
       el("span", { class: "grow" }, el("strong", {}, `blackbook ${info.latest} is available. `), `You have ${info.current}.`),
-      info.url ? el("a", { href: info.url, target: "_blank", rel: "noopener noreferrer" }, "What is new") : null,
+      info.url ? el("span", { class: "update-notes" },
+        el("a", { href: info.url, target: "_blank", rel: "noopener noreferrer" }, "What is new"),
+        (info.notes || []).length ? el("div", { class: "update-pop" },
+          (info.notes || []).flatMap((n) => [
+            el("div", { class: "update-pop-head" }, el("strong", {}, n.version), n.date ? el("span", { class: "muted" }, n.date) : null),
+            ...(n.body.trim() ? notesBlocks(n.body) : [el("p", { class: "muted" }, "No notes for this release.")]),
+          ])) : null) : null,
       el("button", { class: "primary small", onclick: installUpdate }, "Update now"),
       el("button", { class: "small", onclick: () => { banner.hidden = true; } }, "Later"));
   }

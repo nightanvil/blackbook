@@ -198,9 +198,9 @@ The built-in help (**?** at the top right, or `F1`) explains more.
 
 **You never have to download blackbook again.** It updates itself from inside the program.
 
-When blackbook starts, it asks GitHub whether a newer version exists. Nothing about you or your card is sent, it only reads the version number of the latest release.
+When blackbook starts, it asks GitHub whether a newer version exists. Nothing about you or your card is sent, it only reads the list of releases with their version numbers and release notes.
 
-If there is a new version, a bar at the top shows it:
+If there is a new version, a bar at the top shows it. Point at **What is new** to read the release notes of every version you do not have yet; a click opens the release on GitHub.
 
 1. Click **Update now**. blackbook downloads the new version and replaces its own program files.
 2. A window says that blackbook stops now. Click **OK**.

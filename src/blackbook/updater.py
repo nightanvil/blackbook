@@ -15,7 +15,9 @@ from pathlib import Path
 from . import __version__, settings
 
 REPO = "nightanvil/blackbook"
-LATEST_URL = f"https://api.github.com/repos/{REPO}/releases/latest"
+RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases?per_page=30"
+# Release notes shown in the update bar, per release
+NOTES_MAX = 100000
 
 # Folders of an installation that hold local data or platform binaries; an update never touches them
 KEEP = {".blackbook", ".tools", ".venv", "backups", "local", "abnahme", ".git"}
@@ -37,7 +39,7 @@ def is_git_checkout(root: Path = settings.REPO_DIR) -> bool:
     return (root / ".git").exists()
 
 
-def fetch_json(url: str) -> dict:
+def fetch_json(url: str) -> dict | list:
     request = urllib.request.Request(url, headers={"User-Agent": "blackbook-update-check", "Accept": "application/json"})
     with urllib.request.urlopen(request, timeout=8) as response:
         return json.loads(response.read().decode("utf-8"))
@@ -61,18 +63,39 @@ def check_git(root: Path = settings.REPO_DIR) -> dict:
 
 
 def check_release() -> dict:
+    """The newest published release, and the notes of every release newer than this version, newest first."""
     try:
-        latest = fetch_json(LATEST_URL)
+        releases = fetch_json(RELEASES_URL)
     except Exception as exc:  # noqa: BLE001 - no network, rate limit or no release yet
         return {"mode": "release", "available": False, "current": __version__, "error": str(exc)}
-    tag = latest.get("tag_name", "")
+    published = [
+        r for r in (releases if isinstance(releases, list) else [])
+        if isinstance(r, dict) and r.get("tag_name") and not r.get("draft") and not r.get("prerelease")
+    ]
+    published.sort(key=lambda r: parse_version(r["tag_name"]), reverse=True)
+    if not published:
+        return {"mode": "release", "available": False, "current": __version__, "error": "no release yet"}
+    latest = published[0]
+    tag = latest["tag_name"]
+    current = parse_version(__version__)
+    notes = [
+        {
+            "version": r["tag_name"].lstrip("vV"),
+            "date": (r.get("published_at") or "")[:10],
+            "url": r.get("html_url", ""),
+            "body": (r.get("body") or "")[:NOTES_MAX],
+        }
+        for r in published
+        if parse_version(r["tag_name"]) > current
+    ]
     return {
         "mode": "release",
         "current": __version__,
         "latest": tag.lstrip("vV"),
-        "available": bool(tag) and parse_version(tag) > parse_version(__version__),
+        "available": parse_version(tag) > current,
         "url": latest.get("html_url", ""),
         "zip_url": latest.get("zipball_url", ""),
+        "notes": notes,
     }
 
 

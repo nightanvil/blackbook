@@ -478,6 +478,17 @@ table.facts td { padding: 2px 12px 2px 0; vertical-align: top; }
 .app-banner { display: flex; gap: 8px; align-items: center; padding: 8px 16px; background: color-mix(in srgb, var(--accent) 14%, var(--panel)); border-bottom: 1px solid var(--accent); font-size: 13px; }
 .app-banner .grow { flex: 1; }
 .app-banner code { font-size: 12px; }
+.update-notes { position: relative; padding-block: 8px; margin-block: -8px; }
+/* Release notes under "What is new": shown while the pointer is on the link or on the notes; the padding of
+   .update-notes bridges the way from the link to the notes */
+.update-pop { display: none; position: absolute; right: 0; top: 100%; z-index: 50; width: min(560px, 90vw); max-height: 60vh; overflow: auto; padding: 4px 16px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 8px 28px rgba(0, 0, 0, .35); font-size: 13px; line-height: 1.45; }
+.update-notes:hover .update-pop, .update-notes:focus-within .update-pop { display: block; }
+.update-pop-head { display: flex; gap: 10px; align-items: baseline; margin: 12px 0 2px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 14px; }
+.update-pop-head:first-child { border-top: 0; padding-top: 4px; }
+.update-pop h4 { margin: 10px 0 4px; font-size: 13px; }
+.update-pop ul { margin: 4px 0; padding-left: 18px; }
+.update-pop li { margin: 2px 0; }
+.update-pop p { margin: 6px 0; }
 
 /* Folder picker */
 #folder-dialog { width: min(640px, 92vw); }

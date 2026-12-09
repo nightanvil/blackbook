@@ -46,7 +46,7 @@ def test_install_zip_rejects_foreign_archive(tmp_path: Path) -> None:
 
 
 def test_check_release_compares_versions(monkeypatch) -> None:
-    monkeypatch.setattr(updater, "fetch_json", lambda url: {"tag_name": "v99.0.0", "zipball_url": "z", "html_url": "h"})
+    monkeypatch.setattr(updater, "fetch_json", lambda url: [{"tag_name": "v99.0.0", "zipball_url": "z", "html_url": "h"}])
     info = updater.check_release()
     assert info["available"] is True and info["latest"] == "99.0.0"
 
@@ -76,3 +76,22 @@ def test_install_zip_skips_unchanged_files(tmp_path: Path) -> None:
     written = updater.install_zip(data, tmp_path)
     assert "start.sh" not in written and "README.md" in written
     assert not list(tmp_path.rglob("*.blackbook-update"))
+
+
+def test_check_release_collects_the_notes_of_every_newer_release(monkeypatch) -> None:
+    releases = [
+        {"tag_name": "v99.1.0", "body": "## Fixed\n\n- b", "published_at": "2099-02-01T10:00:00Z", "html_url": "h2", "zipball_url": "z2"},
+        {"tag_name": "v99.2.0-rc", "body": "rc", "prerelease": True},
+        {"tag_name": "v99.0.0", "body": "## Added\n\n- a", "published_at": "2099-01-01T10:00:00Z", "html_url": "h1"},
+        {"tag_name": "v0.0.1", "body": "old"},
+        {"tag_name": "v99.3.0", "body": "draft", "draft": True},
+    ]
+    monkeypatch.setattr(updater, "fetch_json", lambda url: releases)
+    info = updater.check_release()
+    assert info["available"] is True and info["latest"] == "99.1.0" and info["zip_url"] == "z2"
+    assert [(n["version"], n["date"], n["body"]) for n in info["notes"]] == [
+        ("99.1.0", "2099-02-01", "## Fixed\n\n- b"),
+        ("99.0.0", "2099-01-01", "## Added\n\n- a"),
+    ]
+    monkeypatch.setattr(updater, "fetch_json", lambda url: [])
+    assert updater.check_release()["available"] is False

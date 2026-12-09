@@ -7,6 +7,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Added
 
+- Update bar: pointing at **What is new** shows the release notes of every newer version, read from GitHub, newest first.
 - Samples: sample folders on the computer as a source (**Library folders ...**, stored in `.blackbook/settings.json`, besides `--library`). blackbook only reads them: play, format and tempo, which files are already on the card, **Not on the card yet**, and **Copy to card ...** by the name scheme.
 - Samples: **Rename ...** for the selected samples renames them by the name scheme, each in its folder, with a list of the new names first. Device, type, tags and key chosen in the dialog apply to all, the rest comes from the info of each file; patches and projects follow.
 - Audio editor: cue markers (**Add marker** or `M`, drag the flag, **Delete marker**, **Clear markers**) and a loop (**Loop = selection**, drag the L and E handles, **▶ Loop**, **Crossfade** in ms) stored in the WAV as `cue ` and `smpl` chunks, with undo. A Slicer or Shredder takes the markers with From WAV markers; a multisample zone takes the loop with Use edited sample.
