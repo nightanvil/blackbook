@@ -161,6 +161,12 @@ def test_api_backup_flow_and_snapshot_before_write(card: Path, tmp_path: Path, m
         assert status["events"][0]["text"].startswith("Snapshot created (After creating")
         assert status["size_bytes"] == status["history_bytes"] + status["mirror_bytes"] > 0
 
+        # A snapshot id is never read as a git option
+        written = tmp_path / "written.txt"
+        assert client.get("/api/backup/commit", params={"id": f"--output={written}"}).status_code == 400
+        assert client.get("/api/backup/diff", params={"id": f"--output={written}", "path": "x"}).status_code == 400
+        assert not written.exists()
+
         config = client.get("/api/backup/config").json()["text"]
         assert "include_factory = false" in config
         assert client.put("/api/backup/config", json={"text": "include = ["}).status_code == 400

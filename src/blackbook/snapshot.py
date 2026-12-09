@@ -15,6 +15,7 @@ import fnmatch
 import hashlib
 import json
 import os
+import re
 import shutil
 import socket
 import subprocess
@@ -97,6 +98,16 @@ def in_use_message(info: dict) -> str:
 
 class SnapshotError(Exception):
     pass
+
+
+# A snapshot id from a request: hexadecimal or HEAD with ~ and ^, never read as a git option
+COMMIT_ID = re.compile(r"[0-9a-fA-F]{4,64}|HEAD([~^][0-9]*)*")
+
+
+def commit_id(value: str) -> str:
+    if not COMMIT_ID.fullmatch(value or ""):
+        raise SnapshotError(f"not a snapshot id: {value[:20]!r}")
+    return value
 
 
 # Sample info written by blackbook at the card root (samplemeta.META_NAME)
@@ -486,7 +497,7 @@ class SnapshotRepo:
             if not self.has_commits():
                 raise SnapshotError("the backup has no snapshots yet")
             all_ids = self.git("rev-list", "--first-parent", "HEAD").split()
-            start = self.git("rev-parse", "--verify", "--quiet", (keep_from or "HEAD") + "^{commit}").strip()
+            start = self.git("rev-parse", "--verify", "--quiet", (commit_id(keep_from) if keep_from else "HEAD") + "^{commit}").strip()
             if start not in all_ids:
                 raise SnapshotError("this snapshot is not part of the history")
             kept = list(reversed(all_ids[: all_ids.index(start) + 1]))
@@ -501,9 +512,9 @@ class SnapshotRepo:
                 return result
             branch = self.git("symbolic-ref", "--quiet", "HEAD").strip()
             parent = None
-            for commit_id in kept:
-                fields = self.git("log", "-1", "--format=%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%T", commit_id).strip().split("\x1f")
-                message = self.git("log", "-1", "--format=%B", commit_id)
+            for kept_id in kept:
+                fields = self.git("log", "-1", "--format=%an%x1f%ae%x1f%aI%x1f%cn%x1f%ce%x1f%cI%x1f%T", kept_id).strip().split("\x1f")
+                message = self.git("log", "-1", "--format=%B", kept_id)
                 env = {
                     "GIT_AUTHOR_NAME": fields[0], "GIT_AUTHOR_EMAIL": fields[1], "GIT_AUTHOR_DATE": fields[2],
                     "GIT_COMMITTER_NAME": fields[3], "GIT_COMMITTER_EMAIL": fields[4], "GIT_COMMITTER_DATE": fields[5],
@@ -520,12 +531,12 @@ class SnapshotRepo:
             return result
 
     def log_entry(self, commit: str) -> Commit:
-        out = self.git("log", "-1", "--format=%H%x1f%aI%x1f%s%x1f%b", commit)
-        commit_id, date, subject, body = (out.split("\x1f") + ["", "", "", ""])[:4]
-        return Commit(commit_id, date, subject, body.strip())
+        out = self.git("log", "-1", "--format=%H%x1f%aI%x1f%s%x1f%b", commit_id(commit))
+        full_id, date, subject, body = (out.split("\x1f") + ["", "", "", ""])[:4]
+        return Commit(full_id, date, subject, body.strip())
 
     def changes(self, commit: str) -> list[FileChange]:
-        out = self.git("show", "--format=", "--name-status", "--no-renames", commit, "--", MIRROR)
+        out = self.git("show", "--format=", "--name-status", "--no-renames", commit_id(commit), "--", MIRROR)
         changes = []
         for line in out.splitlines():
             if "\t" in line:
@@ -534,11 +545,11 @@ class SnapshotRepo:
         return changes
 
     def file_diff(self, commit: str, path: str) -> str:
-        return self.git("show", "--format=", commit, "--", f"{MIRROR}/{path}")
+        return self.git("show", "--format=", commit_id(commit), "--", f"{MIRROR}/{path}")
 
     def files_at(self, commit: str, prefix: str = "") -> list[str]:
         spec = f"{MIRROR}/{prefix.strip('/')}" if prefix.strip("/") else MIRROR
-        out = self.git("ls-tree", "-r", "--name-only", commit, "--", spec)
+        out = self.git("ls-tree", "-r", "--name-only", commit_id(commit), "--", spec)
         return [line.removeprefix(MIRROR + "/") for line in out.splitlines() if line]
 
     # ---------- restore ----------
@@ -550,7 +561,7 @@ class SnapshotRepo:
         afterwards matches the commit exactly: files missing in the commit are deleted.
         """
         self.require_free()
-        commit = self.git("rev-parse", "--verify", commit + "^{commit}").strip()
+        commit = self.git("rev-parse", "--verify", commit_id(commit) + "^{commit}").strip()
         self.snapshot(card_root, f"Before restore of {prefix or 'everything'} from {commit[:10]}")
 
         with self.lock:

@@ -64,7 +64,7 @@ from .eject import EjectError, eject
 from .mapping import Zone, assign_key_ranges, automap, note_name
 from .patchindex import FACTORY_TAGS, PatchIndex
 from .references import find_references, reference_target, xml_files
-from .snapshot import CONFIG_NAME, MIRROR, SnapshotError, SnapshotRepo, default_target, git_executable
+from .snapshot import CONFIG_NAME, MIRROR, SnapshotError, SnapshotRepo, commit_id, default_target, git_executable
 from .wav import WavError, read_audio, read_info
 
 log = logging.getLogger("blackbook.server")
@@ -74,6 +74,32 @@ STATIC_DIR = Path(__file__).parent / "static"
 QUIET_PATHS = ("/static/", "/api/audio", "/api/pcm", "/api/card/status", "/api/progress", "/api/log", "/api/wavinfo", "/api/bpm", "/api/samples/peaks")
 
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+# Host names the page of blackbook is opened under; testserver is the host of the test client
+LOCAL_HOSTS = {"127.0.0.1", "localhost", "[::1]", "::1", "testserver"}
+
+
+def host_name(netloc: str) -> str:
+    """Host name of host[:port], also for [v6]:port."""
+    if netloc.startswith("["):
+        return netloc.split("]", 1)[0] + "]"
+    return netloc.rsplit(":", 1)[0].lower()
+
+
+def foreign_request(headers) -> str | None:
+    """Why a request comes from another site or host name, None for requests of the own page.
+
+    Any web page open in the browser can send requests to 127.0.0.1; the browser marks them with
+    Sec-Fetch-Site and Origin. A foreign Host header means a DNS name that points to 127.0.0.1."""
+    host = host_name(headers.get("host", ""))
+    if host not in LOCAL_HOSTS:
+        return f"host {host}"
+    site = headers.get("sec-fetch-site", "")
+    if site in ("cross-site", "same-site"):
+        return f"sec-fetch-site {site}"
+    origin = headers.get("origin")
+    if origin is not None and host_name(origin.split("://", 1)[-1]) not in LOCAL_HOSTS:
+        return f"origin {origin}"
+    return None
 # Requests that change files on the card; they run one after the other
 CARD_WRITES = {
     "/api/build/apply": "saving a patch",
@@ -147,6 +173,9 @@ class Sources:
         base = self.roots.get(root_id)
         if base is None:
             raise HTTPException(404, f"unknown source root: {root_id}")
+        # Checks on the first folder of rel (no import into Patches) must see where it ends
+        if ".." in rel.replace("\\", "/").split("/"):
+            raise HTTPException(403, "paths with .. are not allowed")
         path = (base / rel.strip("/")).resolve()
         if path != base and not path.is_relative_to(base):
             raise HTTPException(403, "path outside of source root")
@@ -640,6 +669,14 @@ def create_app(
     progress: dict = {"active": False, "what": "", "step": "", "done": 0, "total": 0}
 
     @app.middleware("http")
+    async def own_page_only(request: Request, call_next):
+        reason = foreign_request(request.headers)
+        if reason:
+            log.warning("refused %s %s from another site (%s)", request.method, request.url.path, reason)
+            return JSONResponse({"detail": "Requests from other web sites are refused."}, status_code=403)
+        return await call_next(request)
+
+    @app.middleware("http")
     async def one_write_at_a_time(request: Request, call_next):
         path = request.url.path
         if request.method not in WRITE_METHODS or not card_write(path):
@@ -710,6 +747,16 @@ def create_app(
     @app.exception_handler(ET.ParseError)
     async def damaged_xml(_request: Request, _exc: ET.ParseError) -> JSONResponse:
         return JSONResponse({"detail": DAMAGED_XML.format(name="The XML file")}, status_code=422)
+
+    @app.exception_handler(SnapshotError)
+    async def snapshot_failed(request: Request, exc: SnapshotError) -> JSONResponse:
+        # A snapshot before a write failed (instance lock, git missing): the write did not happen
+        log.warning("%s %s: snapshot failed: %s", request.method, request.url.path, exc)
+        return JSONResponse({"detail": f"Nothing was written, the snapshot before failed: {exc}"}, status_code=409)
+
+    @app.exception_handler(PermissionError)
+    async def outside_allowed(_request: Request, exc: PermissionError) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=403)
 
     def make_base(body: BuildIn) -> builder.Base | None:
         if not body.base_ref or body.mode == "new":
@@ -3137,7 +3184,7 @@ def create_app(
                     return None
 
         try:
-            data = repo.git("show", f"{commit}:{MIRROR}/{rel}", binary=True)
+            data = repo.git("show", f"{commit_id(commit)}:{MIRROR}/{rel}", binary=True)
             frames_snapshot = frames_of(data)
             in_snapshot = True
         except SnapshotError:

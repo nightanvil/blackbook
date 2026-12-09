@@ -214,7 +214,12 @@ class Card:
         return path.resolve().relative_to(self.root).as_posix()
 
     def safe_path(self, rel: str) -> Path:
-        """Map a slash separated card relative path to a file system path inside the card."""
+        """Map a slash separated card relative path to a file system path inside the card.
+
+        A path with .. is refused: checks on the first folder (UserPatches, not Patches) must
+        see the folder the path ends in."""
+        if ".." in rel.replace("\\", "/").split("/"):
+            raise PermissionError(f"path with ..: {rel}")
         path = (self.root / rel.strip("/")).resolve()
         if path != self.root and not path.is_relative_to(self.root):
             raise PermissionError(f"path outside of card: {rel}")

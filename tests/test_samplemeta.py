@@ -304,3 +304,21 @@ def test_library_folders_are_read_compared_and_copied(card: Path, tmp_path: Path
 def test_tempo_in_names_rounds_half_up_like_the_browser() -> None:
     assert naming.prefix({"type": "LOOP", "device": "TR8", "bpm": 92.5}, True) == "LOOP_TR8_93BPM"
     assert naming.prefix({"type": "LOOP", "device": "TR8", "bpm": 93.5}, True) == "LOOP_TR8_94BPM"
+
+
+def test_requests_from_other_sites_and_paths_with_dots_are_refused(card: Path, tmp_path: Path) -> None:
+    with client_for(card, tmp_path) as client:
+        assert client.get("/api/info").status_code == 200
+        assert client.get("/api/info", headers={"sec-fetch-site": "same-origin"}).status_code == 200
+        assert client.get("/api/info", headers={"origin": "http://127.0.0.1:8765"}).status_code == 200
+        assert client.get("/api/info", headers={"sec-fetch-site": "cross-site"}).status_code == 403
+        assert client.post("/api/shutdown", headers={"origin": "https://evil.example"}).status_code == 403
+        assert client.post("/api/shutdown", headers={"origin": "null"}).status_code == 403
+        assert client.get("/api/info", headers={"host": "evil.example:8765"}).status_code == 403
+        # .. cannot lead from an allowed folder into the factory patches
+        sneaky = client.post("/api/import/prepare", json={"root": "card", "path": "Samples/../Patches/OneShots/Kit A"})
+        assert sneaky.status_code == 403
+        kit = card / "Patches" / "OneShots" / "Kit A"
+        before = sorted(p.name for p in kit.iterdir())
+        assert client.post("/api/patch/delete", json={"ref": "UserPatches\\..\\Patches\\OneShots\\Kit A", "apply": True}).status_code == 403
+        assert sorted(p.name for p in kit.iterdir()) == before
