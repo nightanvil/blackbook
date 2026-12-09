@@ -594,25 +594,33 @@ async function deleteProject() {
 async function clearFolderPads(names) {
   let plan;
   try { plan = await api("POST", "/api/projects/clear-folder-pads", { names }); } catch (err) { toast(err.message, true); return; }
-  if (!plan.projects.length) { toast("No empty pads to clean up"); return; }
+  const patches = plan.patches || [];
+  if (!plan.projects.length && !patches.length) { toast("No empty pads to clean up"); return; }
   const affected = plan.projects.some((p) => p.name === proj.name);
-  const total = plan.projects.reduce((sum, p) => sum + p.count, 0);
+  const total = [...plan.projects, ...patches].reduce((sum, p) => sum + p.count, 0);
+  const pads = (n) => `${n} pad${n > 1 ? "s" : ""}`;
   const lines = [
-    "When the blackbox loads a patch into a project, it stores the empty pads as the patch folder. Pack on the device stops at the first of them (\"a file couldn't be copied\"). blackbook sets these pads to empty; samples and settings stay as they are.",
-    "",
-    ...plan.projects.map((p) => `  ${p.name}: ${p.count} pad${p.count > 1 ? "s" : ""}`),
+    "When the blackbox loads a patch into a project, it stores the empty pads of the patch as the patch folder. Pack on the device stops at the first of them (\"a file couldn't be copied\"). blackbook sets these pads in projects to empty; samples and settings stay as they are.",
   ];
+  if (plan.projects.length) lines.push("", "Projects:", ...plan.projects.map((p) => `  ${p.name}: ${pads(p.count)}`));
+  if (patches.length) {
+    lines.push("", "User patches with empty pad cells, which cause this when loaded on the device. The device saves only pads with a sample; the empty cells are removed:",
+      ...patches.map((p) => `  ${p.ref}: ${pads(p.count)}`));
+  }
   if (affected && isDirty()) lines.push("", `${proj.name} has unsaved changes, they are lost.`);
   lines.push("", "A snapshot is taken before and after, if the backup is set up.");
   if (!(await confirmDialog(`Clean up ${total} empty pad${total > 1 ? "s" : ""}?`, lines.join("\n"), "Clean up"))) return;
   try {
     await api("POST", "/api/projects/clear-folder-pads", { names, apply: true });
   } catch (err) { toast(err.message, true); return; }
-  toast(`Cleaned up ${total} empty pad${total > 1 ? "s" : ""} in ${plan.projects.length} project${plan.projects.length > 1 ? "s" : ""}`);
+  const where = [[plan.projects.length, "project"], [patches.length, "patch"]].filter(([n]) => n)
+    .map(([n, word]) => `${n} ${word}${n > 1 ? (word === "patch" ? "es" : "s") : ""}`).join(" and ");
+  toast(`Cleaned up ${total} empty pad${total > 1 ? "s" : ""} in ${where}`);
   if (affected) {
     if (proj.padsOpen) closePads();
     Object.assign(proj, { name: null, data: null, dirty: false });
   }
+  if (patches.length) await loadLibrary();
   await loadProjects();
 }
 

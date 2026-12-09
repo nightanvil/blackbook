@@ -21,6 +21,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ### Fixed
 
+- One-shot and loop patches saved by blackbook no longer contain the empty pads. The blackbox turned them into the patch folder when it loaded such a patch into a project, and Pack on the device stopped there with "a file couldn't be copied". Saving an edited patch removes them, **Fix Pack** in Projects also cleans them out of existing user patches. Save patch from a project leaves them out too.
+- Choosing another backup folder frees the old one for other blackbook instances.
 - Delay and reverb of the preview: changing them, or the mixer, while loops play no longer leaves the loops dry; sounding loops follow delay, reverb, mixer and master level.
 - Euclid and Humanize: Cancel also removes the pattern from undo.
 - An unloaded track can no longer be edited until Save to card.

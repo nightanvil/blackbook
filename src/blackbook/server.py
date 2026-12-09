@@ -2231,8 +2231,9 @@ def create_app(
     def projects_clear_folder_pads(body: ClearFolderPadsIn) -> dict:
         """Set empty pads stored as a bare folder to filename="" so Pack on the device runs through.
 
-        names lists projects, each with its autosave copy; without names every project on the card.
-        Without apply only lists the projects and how many pads would change."""
+        names lists projects, each with its autosave copy; without names every project on the card, and the
+        empty pad cells of user one-shot and loop patches are removed too: the device turns them into bare
+        folders when it loads such a patch. Without apply only lists what would change."""
         if not active_present():
             raise HTTPException(409, "card not connected")
         projects_dir = card.root / "Projects"
@@ -2261,14 +2262,34 @@ def create_app(
             new_text, count = folderops.clear_folder_pads(text)
             if count:
                 changes.append((folder.name, new_text, count))
-        summary = {"projects": [{"name": name, "count": count} for name, _, count in changes]}
-        if not body.apply or not changes:
+        patch_changes: list[tuple[str, str, int]] = []
+        if body.names is None:
+            for patch in card.patches():
+                if not patch.empty_pads:
+                    continue
+                rel = card.relative(card.patch_dir(patch.ref)) + "/patch.xml"
+                try:
+                    text = (card.root / rel).read_bytes().decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    log.warning("%s is not valid UTF-8, empty pads not cleaned up", rel)
+                    continue
+                new_text, count = patchedit.drop_empty_pads(text)
+                if count:
+                    patch_changes.append((rel, new_text, count))
+        summary = {
+            "projects": [{"name": name, "count": count} for name, _, count in changes],
+            "patches": [{"ref": rel.rsplit("/", 1)[0].replace("/", "\\"), "count": count} for rel, _, count in patch_changes],
+        }
+        if not body.apply or not (changes or patch_changes):
             return summary
-        what = f"cleaning up empty pads in {len(changes)} project{'s' if len(changes) > 1 else ''}"
+        parts = [f"{n} {word}{'s' if n > 1 else ''}" for n, word in ((len(changes), "project"), (len(patch_changes), "patch")) if n]
+        what = "cleaning up empty pads in " + " and ".join(parts).replace("patchs", "patches")
         snapshots.before_write(what)
         try:
             for name, text, _ in changes:
                 write_xml(f"Projects/{name}/project.xml", text)
+            for rel, text, _ in patch_changes:
+                write_xml(rel, text)
         except OSError as exc:
             raise HTTPException(400, f"writing failed: {exc}") from exc
         snapshots.after_write(what)
@@ -3109,7 +3130,11 @@ def create_app(
             path = path / "blackbook-backup"
         repo = SnapshotRepo(path)
         snapshot_call(repo.init)
+        old = snapshots.repo
         snapshots.repo = repo
+        # The folder used before is free for other blackbook instances again
+        if old is not None and old.target != repo.target:
+            old.release()
         settings.set_value("backup_target", str(repo.target))
         # A new backup folder starts with a complete snapshot of the card
         if snapshots.card_present() and not repo.has_commits():

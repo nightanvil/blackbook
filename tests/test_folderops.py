@@ -144,10 +144,52 @@ def test_clear_folder_pads_endpoint(card: Path, tmp_path: Path) -> None:
         listed = {p["name"]: p["folder_pads"] for p in client.get("/api/projects").json()}
         assert listed["Song"] == 1 and listed["Song - autosave"] == 1
         plan = client.post("/api/projects/clear-folder-pads", json={"names": ["Song"]}).json()
-        assert plan == {"projects": [{"name": "Song", "count": 1}, {"name": "Song - autosave", "count": 1}]}
+        assert plan == {"projects": [{"name": "Song", "count": 1}, {"name": "Song - autosave", "count": 1}], "patches": []}
         assert "Mine\\\"" in (song / "project.xml").read_text(encoding="utf-8-sig")
         client.post("/api/projects/clear-folder-pads", json={"apply": True})
-        assert client.post("/api/projects/clear-folder-pads", json={}).json() == {"projects": []}
+        assert client.post("/api/projects/clear-folder-pads", json={}).json() == {"projects": [], "patches": []}
     for folder in (song, autosave):
         text = (folder / "project.xml").read_text(encoding="utf-8-sig")
         assert 'Mine\\"' not in text and text.count("UserPatches\\Loops\\Mine\\") == 3
+
+
+ONESHOT_WITH_EMPTY = (
+    '<?xml version="1.0" encoding="UTF-8"?>\n<document><session version="1"><track type="samtrack"><params cellname="Kit"/>\n'
+    '<cell type="saminst"><params celldisppos="0"/></cell>\n<cell type="samasst"><params filename="a.wav"/></cell>\n'
+    '<cell type="saminst"><params celldisppos="4"/></cell>\n<cell type="samasst"><params filename="" samstart="13045"/></cell>\n'
+    '<cell type="saminst"><params celldisppos="5"/></cell>\n<cell type="samasst"><params filename="UserPatches\\OneShots\\Kit\\"/></cell>\n'
+    '<cell type="noteseq"><params/></cell>\n</track></session></document>\n'
+)
+
+
+def test_drop_empty_pads_keeps_used_pads_and_other_cells() -> None:
+    from blackbook.patchedit import drop_empty_pads
+
+    new, count = drop_empty_pads(ONESHOT_WITH_EMPTY)
+    assert count == 2
+    assert 'celldisppos="0"' in new and 'filename="a.wav"' in new and '<cell type="noteseq">' in new
+    assert 'celldisppos="4"' not in new and 'celldisppos="5"' not in new and 'filename=""' not in new
+    assert drop_empty_pads(new) == (new, 0)
+    # A multisample keeps its zones, whatever their names
+    multi = ONESHOT_WITH_EMPTY.replace("samtrack", "multisamtrack")
+    assert drop_empty_pads(multi) == (multi, 0)
+
+
+def test_fix_pack_removes_empty_pad_cells_from_user_patches(card: Path, tmp_path: Path) -> None:
+    kit = card / "UserPatches" / "OneShots" / "Kit"
+    kit.mkdir(parents=True)
+    make_wav(kit / "a.wav", frames=100)
+    (kit / "patch.xml").write_bytes(b"\xef\xbb\xbf" + ONESHOT_WITH_EMPTY.encode())
+    with client_for(card, tmp_path) as client:
+        listed = {p["ref"]: p["empty_pads"] for p in client.get("/api/patches").json()}
+        assert listed["UserPatches\\OneShots\\Kit"] == 2
+        # One project only: patches stay
+        assert client.post("/api/projects/clear-folder-pads", json={"names": ["Song"], "apply": True}).status_code == 200
+        assert 'celldisppos="4"' in (kit / "patch.xml").read_text(encoding="utf-8-sig")
+        plan = client.post("/api/projects/clear-folder-pads", json={}).json()
+        assert plan["patches"] == [{"ref": "UserPatches\\OneShots\\Kit", "count": 2}]
+        client.post("/api/projects/clear-folder-pads", json={"apply": True})
+        assert client.post("/api/projects/clear-folder-pads", json={}).json()["patches"] == []
+    raw = (kit / "patch.xml").read_bytes()
+    assert raw.startswith(b"\xef\xbb\xbf")
+    assert 'celldisppos="4"' not in raw.decode("utf-8-sig") and 'filename="a.wav"' in raw.decode("utf-8-sig")

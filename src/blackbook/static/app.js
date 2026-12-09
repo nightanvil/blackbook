@@ -2852,9 +2852,14 @@ function renderProjectList() {
     wrap.append(el("p", { class: "muted", style: "padding:12px" }, (state.projects || []).length ? "No project matches." : "No projects on the card."));
   }
   const blocked = (state.projects || []).filter((p) => p.folder_pads).length;
+  const patches = (state.patches || []).filter((p) => p.empty_pads).length;
   const fix = document.getElementById("proj-fixpack");
-  fix.hidden = !blocked;
-  fix.title = `${blocked} project${blocked === 1 ? " has" : "s have"} empty pads stored as a patch folder. Pack on the device stops at them. Click to clean them up in all projects.`;
+  fix.hidden = !blocked && !patches;
+  fix.title = [
+    blocked ? `${blocked} project${blocked === 1 ? " has" : "s have"} empty pads stored as a patch folder. Pack on the device stops at them.` : "",
+    patches ? `${patches} user patch${patches === 1 ? " has" : "es have"} empty pad cells; loaded on the device they become such pads.` : "",
+    "Click to clean them all up.",
+  ].filter(Boolean).join(" ");
 }
 
 document.getElementById("proj-fixpack").addEventListener("click", (ev) => busyWhile(ev.currentTarget, () => clearFolderPads(null)));

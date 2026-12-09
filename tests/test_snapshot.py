@@ -425,3 +425,15 @@ def test_settings_survive_a_damaged_file(tmp_path: Path, monkeypatch) -> None:
     (tmp_path / "settings.json").write_text("{half")
     assert settings.load() == {}
     assert (tmp_path / "settings.json.damaged").read_text() == "{half"
+
+
+def test_changing_the_backup_folder_frees_the_old_one(card: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
+    (card / "bb2-stng.mml").write_text("settings")
+    app = create_app(card, [], tmp_path / "copies")
+    with TestClient(app) as client:
+        client.put("/api/backup/target", json={"path": str(tmp_path / "first")})
+        assert (tmp_path / "first" / ".git" / "blackbook-instance.json").is_file()
+        client.put("/api/backup/target", json={"path": str(tmp_path / "second")})
+        assert not (tmp_path / "first" / ".git" / "blackbook-instance.json").exists()
+        assert (tmp_path / "second" / ".git" / "blackbook-instance.json").is_file()

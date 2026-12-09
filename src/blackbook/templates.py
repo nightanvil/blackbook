@@ -365,10 +365,16 @@ def document(
 
 
 def oneshot_patch(track_values: dict[str, object], pads: dict[int, tuple[dict, dict]]) -> str:
-    """pads maps celldisppos to (saminst values, samasst values)."""
+    """pads maps celldisppos to (saminst values, samasst values).
+
+    Only pads with a sample get cells, as the device saves a patch: an empty cell would become the bare patch
+    folder when the device loads the patch into a project, and Pack on the device stops there.
+    """
     cells: list[str] = []
     for slot in ONESHOT_CELL_ORDER:
-        inst, asst = pads.get(slot, ({}, {}))
+        if slot not in pads or not pads[slot][1].get("filename"):
+            continue
+        inst, asst = pads[slot]
         cells += saminst_cell({**inst, "celldisppos": slot})
         cells += samasst_cell(asst)
     return document("samtrack", track_values, cells)
@@ -382,10 +388,15 @@ def multisample_patch(track_values: dict[str, object], inst: dict[str, object], 
 
 
 def loop_patch(track_values: dict[str, object], pads: dict[int, tuple[dict, dict]], groups: list[dict]) -> str:
-    """pads maps celldisppos to (loopinst values, samasst values), groups holds the loop group values."""
+    """pads maps celldisppos to (loopinst values, samasst values), groups holds the loop group values.
+
+    Only pads with a sample get cells, as in oneshot_patch.
+    """
     cells: list[str] = []
     for slot in LOOP_CELL_ORDER:
-        inst, asst = pads.get(slot, ({}, {}))
+        if slot not in pads or not pads[slot][1].get("filename"):
+            continue
+        inst, asst = pads[slot]
         cells += loopinst_cell({**inst, "celldisppos": slot})
         cells += samasst_cell(asst)
     after: list[str] = []

@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from . import padparams
 from .patchedit import (
     cells,
+    drop_empty_pads,
     edit_loop_groups,
     edit_multisample,
     edit_oneshot,
@@ -691,8 +692,8 @@ def track_as_patch(project_text: str, index: int, name: str, reference) -> str:
     """patch.xml for a project track, as Save Patch on the device writes it.
 
     The track element is taken over as it is, with sequences; reference(filename) gives the name of each
-    sample in the patch folder ("" for empty pads), the track is named after the patch. UTF-8 with LF;
-    the caller adds the BOM.
+    sample in the patch folder ("" for empty pads), the track is named after the patch. Empty pads of one-shot
+    and loop tracks get no cells, as the device saves a patch. UTF-8 with LF; the caller adds the BOM.
     """
     track = next((t for t in tracks(project_text) if t.index == index), None)
     if track is None or track.type == "mastrack":
@@ -715,7 +716,8 @@ def track_as_patch(project_text: str, index: int, name: str, reference) -> str:
     first = PARAMS_RE.search(block)
     if first is not None:
         block = block[: first.start()] + set_attrs(first.group(), {"cellname": name}) + block[first.end() :]
-    return (
+    text = (
         '<?xml version="1.0" encoding="UTF-8"?>\n<document>\n    <session version="2">\n'
         f"{PATCH_TRACK_INDENT}{block}\n    </session>\n</document>\n"
     )
+    return drop_empty_pads(text)[0]

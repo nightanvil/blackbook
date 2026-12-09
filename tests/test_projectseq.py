@@ -285,6 +285,18 @@ def test_save_track_as_patch(card: Path, tmp_path: Path, monkeypatch) -> None:
     assert (project / "project.xml").read_bytes().decode("utf-8") == PROJECT
 
 
+def test_track_as_patch_leaves_out_empty_pads() -> None:
+    # The device stores an emptied pad in a project as filename=""; a patch has cells only for pads with a sample
+    empty = (
+        '            <cell type="saminst">\r\n                <params gaindb="0" celldisppos="3"/>\r\n            </cell>\r\n'
+        '            <cell type="samasst">\r\n                <params filename="" samstart="0" samlen="0"/>\r\n            </cell>\r\n'
+    )
+    text = PROJECT.lstrip("\ufeff").replace("        </track>\r\n", empty + "        </track>\r\n", 1)
+    patch = projectseq.track_as_patch(text, 0, "Kit", lambda f: f.rsplit("\\", 1)[-1] if f else "")
+    assert 'celldisppos="8"' in patch and 'filename="BD.wav"' in patch
+    assert 'celldisppos="3"' not in patch and 'filename=""' not in patch
+
+
 def test_save_patch_needs_every_sample(card: Path, tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(settings, "SETTINGS_PATH", tmp_path / "settings.json")
     project = card / "Projects" / "Beat"

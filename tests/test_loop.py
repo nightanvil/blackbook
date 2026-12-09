@@ -49,7 +49,8 @@ def test_new_loop_patch_structure(card: Path, tmp_path: Path) -> None:
     pads, groups, text = loop_cells(patch)
 
     assert '<track type="looptrack">' in text
-    assert text.count('<cell type="loopinst">') == 16
+    # Only pads with a sample get cells, as the device saves a patch
+    assert text.count('<cell type="loopinst">') == 2 and 'filename=""' not in text
     assert text.count('<cell type="noteseq">') == 1
     assert sorted(p.name for p in patch.iterdir()) == ["Bass_120BPM.wav", "Drums_120BPM.wav", "patch.xml", "preview.wav"]
 
@@ -61,7 +62,7 @@ def test_new_loop_patch_structure(card: Path, tmp_path: Path) -> None:
     assert bass["gaindb"] == "-3000" and bass["loopmode"] == "0"
     # Auto beat count leaves the length to the device
     assert "cliplength" not in bass and bass["beatcount"] == "0"
-    assert pads[5][1]["filename"] == ""
+    assert sorted(pads) == [0, 8]
 
     # Default groups: group n plays the top-row pad with celldisppos n
     assert len(groups) == 8
@@ -142,8 +143,8 @@ def test_edit_loop_adds_groups_to_patch_without_groups(card: Path, tmp_path: Pat
     groups = [c.attrs for c in patchedit.cells(plan.xml) if c.type == "loopgroup"]
     assert [g["lgindex"] for g in groups] == [str(i) for i in range(8)]
     assert groups[0]["cellname"] == "A"
-    # The removed pad becomes an empty slot
-    assert 'filename=""' in plan.xml
+    # The removed pad loses its cells
+    assert 'filename=""' not in plan.xml and plan.xml.count('<cell type="loopinst">') == 1
 
 
 def test_loop_params_table() -> None:

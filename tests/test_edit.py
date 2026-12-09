@@ -85,7 +85,8 @@ def test_edit_oneshot_in_place_preserves_unknown_content(card: Path, tmp_path: P
     assert after[0][0]["gaindb"] == "-6000"
     assert after[1][0]["pitch"] == "2000"
     assert after[1][1]["samstart"] == "100"  # unchanged sample keeps its trim
-    assert after[2][1]["filename"] == ""  # pad 3 was removed
+    assert 2 not in after  # pad 3 was removed: its cells go, as the device saves a patch
+    assert 'filename=""' not in text
     assert after[3][1]["filename"] == "SD_2.wav"
     assert int(after[3][1]["samlen"]) == 3000
     assert before[2][1]["filename"] == "BD.wav"
@@ -359,3 +360,24 @@ def test_pad_number_follows_the_device() -> None:
     # Pad 1 is top left (celldisppos 0), pad 16 bottom right (celldisppos 15)
     assert [builder.pad_number(s) for s in (0, 7, 8, 15)] == [1, 8, 9, 16]
     assert patchedit._pad_label(8) == "pad 9"
+
+
+def test_edit_removes_empty_pad_cells_written_earlier(card: Path, tmp_path: Path) -> None:
+    # Older blackbook versions wrote a cell with filename="" for every empty pad
+    kit = build_kit(card, tmp_path)
+    xml = kit / "patch.xml"
+    text = xml.read_bytes().decode("utf-8-sig")
+    empty = (
+        '            <cell type="saminst">\n                <params gaindb="0" celldisppos="7"/>\n            </cell>\n'
+        '            <cell type="samasst">\n                <params filename="" samstart="0" samlen="0"/>\n            </cell>\n'
+    )
+    index = text.index('            <cell type="noteseq">')
+    xml.write_bytes(("﻿" + text[:index] + empty + text[index:]).encode())
+    c = Card(card)
+    assert c.empty_pads(kit) == 1
+    spec = builder.OneShotSpec(name="Kit", tags=["Drum"], pads={0: builder.Pad(kit / "BD.wav"), 1: builder.Pad(kit / "SD.wav")})
+    plan = builder.plan_oneshot(c, spec, builder.Base.load(kit, "edit"))
+    assert plan.ok, plan.errors
+    builder.apply(c, plan, Backup(tmp_path / "b2", c.root))
+    assert sorted(pad_params(kit)) == [0, 1]
+    assert 'filename=""' not in xml.read_bytes().decode("utf-8-sig") and c.empty_pads(kit) == 0

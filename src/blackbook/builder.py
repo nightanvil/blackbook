@@ -441,11 +441,12 @@ def plan_pads(card: Card, kind: str, spec: OneShotSpec | LoopSpec, base: Base | 
             sample = window(pad) if same_file else new_sample(pad)
             samples_changed |= bool(sample)
             updates[slot] = (inst_values(pad, same_file), sample)
+        # Pads no longer in the builder lose their cells, also cells of pads that were empty already
         for slot, filename in existing.items():
-            if filename and not filename.endswith("\\") and slot not in spec.pads:
-                updates[slot] = ({}, {"filename": "", "samstart": 0, "samlen": 0, "loopstart": 0, "loopend": 0})
-                samples_changed = True
-        xml, edit_errors = patchedit.edit_oneshot(base.text, updates, inst_type)
+            if slot not in spec.pads:
+                updates[slot] = ({}, {"filename": ""})
+                samples_changed |= bool(filename) and not filename.endswith("\\")
+        xml, edit_errors = patchedit.edit_oneshot(base.text, updates, inst_type, drop_empty=True)
         errors += edit_errors
         if groups is not None:
             xml, group_errors = patchedit.edit_loop_groups(

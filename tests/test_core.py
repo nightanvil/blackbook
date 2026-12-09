@@ -192,15 +192,17 @@ def test_build_oneshot(card: Path, tmp_path: Path) -> None:
     assert raw.startswith(b"\xef\xbb\xbf<?xml")
     track = parse(target / "patch.xml").find("./session/track")
     cells = track.findall("cell")
-    assert len(cells) == 33  # 16 pads x 2 cells + noteseq
+    # Only pads with a sample get cells, as the device saves a patch: 3 pads x 2 cells + noteseq
+    assert len(cells) == 7
     pads = {
         int(cells[i].find("params").get("celldisppos")): (cells[i].find("params"), cells[i + 1].find("params"))
-        for i in range(0, 32, 2)
+        for i in range(0, 6, 2)
     }
     assert pads[0][0].get("gaindb") == "-3500"
     assert pads[0][1].get("filename") == "BD.wav" and pads[0][1].get("samlen") == "2000"
     assert pads[1][0].get("pitch") == "2000"
-    assert pads[5][1].get("filename") == ""
+    assert sorted(pads) == [0, 1, 2]
+    assert 'filename=""' not in raw.decode("utf-8-sig")
 
     preview = read_info(target / "preview.wav")
     assert (preview.bits, preview.sample_rate, preview.channels) == (24, 48000, 2)

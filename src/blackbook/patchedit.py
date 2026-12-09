@@ -115,9 +115,12 @@ class Editor:
 
 
 def edit_oneshot(
-    text: str, updates: dict[int, tuple[dict, dict]], inst_type: str = "saminst"
+    text: str, updates: dict[int, tuple[dict, dict]], inst_type: str = "saminst", drop_empty: bool = False
 ) -> tuple[str, list[str]]:
     """updates maps celldisppos to (instrument values, samasst values).
+
+    drop_empty: a pad whose filename becomes "" loses its cells, as the device saves a patch. For patches;
+    in a project the device itself stores an emptied pad as filename="".
 
     inst_type is saminst for one-shot tracks, loopinst for loop tracks, granslicer for Shredder tracks and slicer
     for Slicer tracks.
@@ -156,6 +159,11 @@ def edit_oneshot(
             new_cells += templates.samasst_cell(asst_values, anchor.indent, slices)
             continue
         inst, asst = slots[slot]
+        if drop_empty and "filename" in asst_values and not asst_values["filename"]:
+            editor.remove(inst)
+            if asst is not None:
+                editor.remove(asst)
+            continue
         editor.update_params(inst, inst_values)
         if asst_values or slices is not None:
             if asst is None:
@@ -168,6 +176,41 @@ def edit_oneshot(
     if new_cells:
         editor.insert(anchor.end, "\n".join(new_cells) + "\n")
     return editor.result(), errors
+
+
+PAD_PATCH_TRACKS = {"samtrack": "saminst", "looptrack": "loopinst"}
+TRACK_TYPE_RE = re.compile(r'<track type="(\w+)"')
+
+
+def empty_pad_cells(text: str) -> list[Cell]:
+    """Cells of empty pads in a one-shot or loop patch: the instrument cell and its samasst with an empty
+    filename or a bare folder. The device saves only pads with a sample; it turns an empty cell into the bare
+    patch folder when it loads the patch into a project, and Pack on the device stops there."""
+    track = TRACK_TYPE_RE.search(text)
+    inst_type = PAD_PATCH_TRACKS.get(track.group(1)) if track else None
+    if inst_type is None:
+        return []
+    all_cells = cells(text)
+    found: list[Cell] = []
+    for i, cell in enumerate(all_cells):
+        if cell.type != inst_type or "celldisppos" not in cell.attrs or i + 1 >= len(all_cells):
+            continue
+        asst = all_cells[i + 1]
+        filename = asst.attrs.get("filename", "")
+        if asst.type == "samasst" and (not filename or filename.endswith("\\")):
+            found += [cell, asst]
+    return found
+
+
+def drop_empty_pads(text: str) -> tuple[str, int]:
+    """Remove the cells of empty pads from a one-shot or loop patch; returns the text and the number of pads."""
+    found = empty_pad_cells(text)
+    if not found:
+        return text, 0
+    editor = Editor(text)
+    for cell in found:
+        editor.remove(cell)
+    return editor.result(), len(found) // 2
 
 
 def zone_cells(text: str) -> list[Cell]:

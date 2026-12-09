@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from . import patchedit
 from .cardpath import card_reference, resolve_sample_reference
 from .patchindex import PatchIndex
 from .wav import WavError, read_info
@@ -36,6 +37,7 @@ class PatchSummary:
     tags: list[str]
     wav_count: int
     has_preview: bool
+    empty_pads: int = 0  # cells of empty pads in a user one-shot or loop patch, they make Pack on the device fail
 
     @property
     def is_user(self) -> bool:
@@ -101,9 +103,18 @@ class Card:
                             tags=index.tags_for(ref),
                             wav_count=sum(1 for p in wavs if p.name.lower() != "preview.wav"),
                             has_preview=(patch_dir / "preview.wav").is_file(),
+                            empty_pads=self.empty_pads(patch_dir) if patch_root == "UserPatches" else 0,
                         )
                     )
         return result
+
+    @staticmethod
+    def empty_pads(patch_dir: Path) -> int:
+        try:
+            text = (patch_dir / "patch.xml").read_bytes().decode("utf-8-sig", errors="replace")
+        except OSError:
+            return 0
+        return len(patchedit.empty_pad_cells(text)) // 2
 
     def patch_dir(self, ref: str) -> Path:
         path = self.safe_path(ref.replace("\\", "/"))
